@@ -29,6 +29,9 @@
        (KaTeX is still lazy-loaded from a CDN — its webfonts are ~1MB — but that
        only affects math, and a failure there now shows on the ∑ button.) -->
   <script src="/static/vendor/marked.min.js"></script>
+  <!-- Claims $…$ / $$…$$ as marked tokens so markdown cannot eat the LaTeX on the way
+       to KaTeX (see static/md-math.js). Loaded by both pages from the same file. -->
+  <script src="/static/md-math.js"></script>
 <style>
 :root {
   --bg: #000;
@@ -304,12 +307,28 @@ header button.btn:hover, header a.btn:hover { border-color: var(--accent); }
   font-weight: 700; letter-spacing: -1px;
 }
 
+/* The text colour cannot be fixed while the background is a theme variable: --warn is
+   a light coral on the dark theme (#ff8b6a) but DARK RED on the cream one (#9d0006) and
+   black on e-ink, so one hardcoded ink is unreadable on two of the three. Each theme
+   therefore sets both halves. */
 #warn {
   display: none; padding: 8px 14px;
   background: var(--warn); color: #1b1b1b; font-size: 13px;
   text-align: center; cursor: pointer;
 }
+body.light #warn { color: #fff; }                  /* dark red ground → white ink */
+body.pure #warn { background: #fff; color: #000; border: 1px solid #000; }
 #warn.show { display: block; }
+/* …and when the bar carries an ACTION (the fork switch), it is not a warning at all:
+   nothing is wrong, the conversation simply moved. Readable, calm, with the button
+   looking like a button. */
+#warn.info { background: var(--panel2); color: var(--text); border-bottom: 1px solid var(--border); }
+body.light #warn.info, body.pure #warn.info { color: var(--text); }
+#warn.info .warn-go {
+  margin-left: 10px; padding: 2px 10px; font-size: 12px; cursor: pointer;
+  background: var(--accent); color: #fff; border: 1px solid var(--accent); border-radius: 6px;
+}
+body.pure #warn.info .warn-go { background: #fff; color: #000; }
 
 main {
   /* min-height:0 is REQUIRED: without it a flex child's min-height defaults to
@@ -1208,6 +1227,10 @@ body.pure .msg .markdown a.path-sup { opacity: 1; }   /* e-ink: no faint anythin
 .gap:hover { border-color: var(--accent); }
 .gap.loading { opacity: 0.6; }
 
+/* Read-only (#r=<sid>): the composer is still there — the layout is the one you know —
+   but it cannot send, and must not look as though it could. */
+body.read-only #input { opacity: .55; cursor: not-allowed; }
+body.read-only .in-right { display: none; }
 #load-earlier { display: none; text-align: center; padding: 6px 0 12px; }
 #load-earlier.show { display: block; }
 
@@ -3010,7 +3033,7 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
 
   <div id="links-modal" class="modal">
     <div class="modal-card">
-      <div class="modal-row"><h3 id="links-title">Links</h3><button id="links-close" class="btn" title="close">✕</button></div>
+      <div class="modal-row"><h3 id="links-title">Links</h3><button id="links-close" class="btn" title="关闭(x / q / Esc)">✕</button></div>
       <div id="links-list" class="links-list"></div>
     </div>
   </div>
@@ -3756,6 +3779,9 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
 
   // ---------- markdown rendering ----------
   marked.setOptions({ gfm: true, breaks: true });
+  // Math first: markdown must not see inside $…$ / $$…$$ (a pair of underscores was
+  // being read as emphasis, `\,` as an escaped comma — see static/md-math.js).
+  if (window.ccUseMathExtension) window.ccUseMathExtension(marked);
   // Escape RAW inline/block HTML in message text, so literal "<hello>", "<div>",
   // "<SID>" etc. render as text instead of being parsed as (usually empty) HTML
   // elements and swallowed. Code blocks/spans are already escaped by marked, so
@@ -3788,8 +3814,12 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     _katexP = (async () => {
       _loadCSS("https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css");
       await _loadScript("https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js");
-      await _loadScript("https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js");
-      return window.renderMathInElement;
+      // Only the core. The auto-render contrib scans finished HTML for $…$ and has no
+      // rule against a space inside the delimiters, so it read the text between two
+      // PRICES as a formula ("一杯 $5,一份 $6" → "一杯 5,一份5,一份 5,一份6"). What is
+      // math is decided once, in the markdown tokeniser (static/md-math.js), and this
+      // library now only renders the spans that decision produced.
+      return window.katex;
     })();
     // Don't cache a failure forever (offline / CDN blocked): forget it so a later
     // sighting — or a ∑ tap — can try again. Callers still see THIS rejection.
@@ -3832,7 +3862,8 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     btn.addEventListener("click", async (e) => {
       e.stopPropagation(); btn.disabled = true;
       try {
-        (await loadKatex())(mdEl, _katexOpts); mdEl.dataset.mathDone = "1";
+        window.ccRenderMathIn && window.ccRenderMathIn(mdEl, await loadKatex());
+        mdEl.dataset.mathDone = "1";
       } catch {
         // KaTeX comes from a CDN (its webfonts are ~1MB). Offline or blocked, the
         // click used to do nothing at all — keep the button and say why instead.
@@ -3863,10 +3894,12 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   let earlierPeer = localStorage.getItem("cc_web_earlier_peer") === "1";
   let latexAuto = localStorage.getItem("cc_web_latex_auto") === "1";
   function autoRenderMath(mdEl, roleEl) {
-    if (mdEl.dataset.mathDone) return;
+    // "Done" means every span in THIS node has been rendered. A fold/unfold rebuilds
+    // the node, so the flag can be set while new, unrendered spans are present.
+    if (mdEl.dataset.mathDone && !mdEl.querySelector("span.cc-math:not([data-done])")) return;
     mdEl.dataset.mathDone = "1";          // per-element guard: re-renders won't double-render
-    loadKatex().then(fn => {
-      fn(mdEl, _katexOpts); _vvEnable();
+    loadKatex().then(katex => {
+      window.ccRenderMathIn && window.ccRenderMathIn(mdEl, katex); _vvEnable();
       // Drop a ∑ left over from manual mode ONLY once the render actually landed —
       // removing it up front would strand you with neither math nor a retry button
       // if the CDN is unreachable.
@@ -3881,7 +3914,11 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   // Switching ON should also fix up what's already on screen, not just later blocks.
   function autoRenderMathVisible() {
     document.querySelectorAll(".msg .markdown").forEach(md => {
-      if (_mathRe.test(md.textContent || "")) autoRenderMath(md, null);
+      // What the tokeniser marked, not what the text looks like: the spans ARE the
+      // answer, so no second opinion is needed (and _mathRe's "$…$ that looks like
+      // math" guesswork does not get a vote on already-rendered HTML).
+      if (window.ccHasMath ? window.ccHasMath(md) : _mathRe.test(md.textContent || ""))
+        autoRenderMath(md, null);
     });
   }
   function applyEarlierResp() {
@@ -4032,17 +4069,21 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
         // it: you read down, the text stops, and the thing that continues it is there.
         md.appendChild(h); md.appendChild(btn); md.appendChild(t);
       }
+      // draw() replaces the whole node, so every toggle produces FRESH math spans —
+      // and autoRenderMath's per-element "already done" flag would then keep them as
+      // source for ever. Reported with an expanded quote: the message showed
+      // "$$\mathbb E\big[r_t\cdot…$$" verbatim while every other message rendered.
+      delete md.dataset.mathDone;
+      if (latexAuto && window.ccHasMath && window.ccHasMath(md)) autoRenderMath(md, null);
     };
     draw();
   }
 
   function renderMarkdown(text) {
-    // Collapse newlines INSIDE display math $$…$$ before markdown: with
-    // breaks:true, marked turns those newlines into <br>, splitting the $$…$$
-    // across text nodes so KaTeX can't pair the delimiters (multi-line display
-    // math then showed up raw). LaTeX treats a newline as whitespace, so this is
-    // safe. Inline $…$ is single-line by construction, unaffected.
-    let src = (text || "").replace(/\$\$[\s\S]*?\$\$/g, m => m.replace(/\s*\n\s*/g, " "));
+    // No pre-pass over the raw text any more: the $$…$$ newline collapse now happens
+    // inside the math TOKENISER, where the block is known to be math and nothing else
+    // in the paragraph can be caught by a greedy regex (see static/md-math.js).
+    let src = (text || "");
     let html = "";
     if (typeof marked === "undefined" || !marked || typeof marked.parse !== "function") {
       // The renderer itself never loaded — i.e. static/vendor/marked.min.js is
@@ -4759,10 +4800,38 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   // mid-sentence with the caret after it; 解释 is already a complete request, so it can
   // be sent as it stands.
   const SEL_LEAD = { quote: "关于这点,", explain: "有点不懂,能通俗解释下吗" };
+  // What a selection says, with any formula in it given back as the LaTeX that was
+  // written — not as KaTeX's output. `String(selection)` over rendered math returns the
+  // glyph layer AND the MathML annotation, i.e. the formula twice and neither of them
+  // usable: quoting an equation pasted something like "q(y)q(y)q(y)" into the composer.
+  // The spans still carry their source in data-tex (see static/md-math.js), so the
+  // range is walked instead of stringified.
+  function rangeToText(range) {
+    const mathOf = (node) => {
+      const el = node && (node.nodeType === 1 ? node : node.parentElement);
+      return el && el.closest ? el.closest("span.cc-math") : null;
+    };
+    const r = range.cloneRange();           // never disturb the user's own selection
+    // A selection that starts or ends INSIDE a formula would clone the katex markup
+    // without its wrapper, leaving nothing to swap. Take the whole formula at each end.
+    const a = mathOf(r.startContainer), b = mathOf(r.endContainer);
+    if (a) r.setStartBefore(a);
+    if (b) r.setEndAfter(b);
+    const frag = r.cloneContents();
+    const wrap = document.createElement("div");
+    wrap.appendChild(frag);
+    wrap.querySelectorAll("span.cc-math").forEach((el) => {
+      const tex = el.getAttribute("data-tex") || "";
+      const d = el.getAttribute("data-display") === "1" ? "$$" : "$";
+      el.replaceWith(document.createTextNode(tex ? d + tex + d : ""));
+    });
+    return wrap.textContent;
+  }
   function selText() {
     const sel = window.getSelection && window.getSelection();
     if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
-    const t = String(sel).trim();
+    let t = "";
+    try { t = rangeToText(sel.getRangeAt(0)).trim(); } catch { t = String(sel).trim(); }
     if (!t) return null;
     // Only in the transcript. A selection in the composer, or in a modal, is being
     // made for some other reason and a bar over it would be in the way.
@@ -4784,6 +4853,30 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     const end = rects.length ? rects[rects.length - 1] : range.getBoundingClientRect();
     return { text: t, rect: range.getBoundingClientRect(), end };
   }
+  // …and the same for the BROWSER's own copy. ⧉ on a message always copied the source
+  // (rawTextFor reads b.text and never looks at the DOM), but selecting a few lines and
+  // pressing ⌘C / long-press → Copy serialises what is on screen, which for a formula is
+  // KaTeX's glyph layer plus its MathML annotation — the formula twice, as loose
+  // characters. Same helper, so the two paths cannot disagree.
+  document.addEventListener("copy", (e) => {
+    const sel = window.getSelection && window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+    const range = sel.getRangeAt(0);
+    const host = range.commonAncestorContainer;
+    const el = host && (host.nodeType === 1 ? host : host.parentElement);
+    // Only where there is math to recover; anywhere else the browser's own copy is
+    // already right, and intercepting it would be a way to break something that works.
+    if (!el || !el.closest) return;
+    const inMath = el.closest("span.cc-math")
+      || (el.querySelector && el.querySelector("span.cc-math"));
+    if (!inMath) return;
+    let text = "";
+    try { text = rangeToText(range); } catch { return; }
+    if (!text.trim() || !e.clipboardData) return;
+    e.clipboardData.setData("text/plain", text);
+    e.preventDefault();
+  });
+
   function selHide() { selBar.style.display = "none"; }
   function selShow() {
     const s = selText();
@@ -7790,7 +7883,7 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   // Just POST the keys, then pokeScreenPoll() so the adaptive poll shows the
   // resulting screen change quickly.
   async function sendRaw(text, pressEnter) {
-    if (!attachedSid) return;
+    if (READ_ONLY || !attachedSid) return;    // a read-only view cannot touch the terminal
     try {
       await authedFetch("/api/input", {
         method: "POST",
@@ -9087,13 +9180,131 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     const m = (location.hash || "").match(/[#&]s=([^&]+)/);
     return m ? decodeURIComponent(m[1]) : "";
   }
+  // ---------- reading a session instead of attaching to it ----------
+  // `#r=<sid>` — the same page, the same renderer, with nothing live: no polling, no
+  // heartbeat, no screen, and an input box that cannot send. Two things need it. A
+  // conversation that ran out of context is FORKED into a new id, and its ancestor has
+  // no pane of its own, so "load earlier" across that seam had nowhere to read from.
+  // And the older gap: a session that simply is not running could not be read AT ALL —
+  // /api/state wants a binding, so the only way to see old history was to resume it,
+  // i.e. open a terminal tab in order to look at the past.
+  //
+  // Deliberately a MODE of this page and not a second page: the transcript renderer is
+  // tool stacks, folding, attachments, LaTeX, the links popup — thousands of lines. A
+  // copy of that is the file-viewer's missing-URL_RE bug, ten times over. What makes it
+  // safe is that the flag is read from the URL before boot and nothing live is ever
+  // started, rather than started and then switched off.
+  function readSidFromHash() {
+    const m = (location.hash || "").match(/[#&]r=([^&]+)/);
+    return m ? decodeURIComponent(m[1]) : "";
+  }
+  let READ_ONLY = "";                      // the sid being READ, or "" in the normal app
   // After login: if the URL points at a session, re-open it; else the picker.
   // Show the picker first as a safe base (so a stale/failed attach doesn't
   // leave a blank page), then re-attach over it.
+  function leaveReadOnly() {
+    READ_ONLY = "";
+    document.body.classList.remove("read-only");
+    inputEl.disabled = false;
+    inputEl.placeholder = "Reply to " + AGENT_LABEL + "…";
+    warnEl.classList.remove("show", "info");
+    sendBtn.style.display = "";
+    const mic = document.getElementById("mic-btn"); if (mic) mic.style.display = "";
+    const clip = document.getElementById("attach-btn"); if (clip) clip.style.display = "";
+    attachedSid = null; attachedShort = ""; attachedName = "";
+    entryCache = []; lastIdx = null; lastEpoch = null; earliestIdxLoaded = null;
+    transcriptEl.innerHTML = "";
+  }
   function openFromHash() {
+    const readSid = readSidFromHash();
+    if (readSid) { openReadOnly(readSid); return; }
     const sid = sessionFromHash();   // capture before showPicker clears the hash
     showPicker();
     if (sid) attachSession(sid, "");
+  }
+
+  // Open a session READ-ONLY. One fetch of the last rounds, then nothing: no poll is
+  // scheduled, no heartbeat is started, nothing is ever sent. "Load earlier" still
+  // works — it is the same /api/state call with readonly=1 — so you can walk back
+  // through a finished conversation as far as it goes.
+  async function openReadOnly(sid) {
+    READ_ONLY = sid;
+    showPicker();                         // a safe base first, like openFromHash does
+    pickerEl.classList.remove("show");
+    tvEl.classList.add("show");
+    footerEl.classList.remove("hidden");
+    attachedSid = sid; attachedShort = shortSid(sid); attachedName = "";
+    try { history.replaceState(null, "", "#r=" + encodeURIComponent(sid)); } catch {}
+    document.body.classList.add("read-only");
+    inputEl.disabled = true;
+    inputEl.placeholder = "只读 —— 这是在看一段已归档的对话";
+    transcriptEl.innerHTML = "";
+    entryCache = []; lastIdx = null; lastEpoch = null; earliestIdxLoaded = null;
+    showLoading("Reading…");
+    const params = new URLSearchParams({ claude_session_id: sid, mode: renderMode,
+                                         rounds: "5", readonly: "1" });
+    let m = null;
+    try {
+      const r = await authedFetch("/api/state?" + params.toString(), { timeoutMs: 60000 });
+      if (r.ok) m = await r.json();
+      else {
+        hideLoading();
+        transcriptEl.innerHTML = "";
+        const d = document.createElement("div"); d.className = "msg system";
+        d.textContent = r.status === 404 ? "这台机器上没有这个 session 的记录:" + sid
+                                         : "打不开:HTTP " + r.status;
+        transcriptEl.appendChild(d);
+        return;
+      }
+    } catch (e) {
+      hideLoading();
+      transcriptEl.textContent = "打不开:" + e;
+      return;
+    }
+    hideLoading();
+    ingest(m.transcript || [], "replace");
+    hasMoreHistory = !!m.has_more_history;
+    renderAutoload();
+    setMeta();
+    readOnlyChrome(sid);
+    mainEl.scrollTop = mainEl.scrollHeight;
+  }
+  // The header for a read-only view: which conversation this is, and where the rest of
+  // it lives. A forked session is a CHAIN — the part before the seam is a different id
+  // and the part after it may be running right now — so the way out of a dead end is a
+  // link to the neighbour, in both directions.
+  async function readOnlyChrome(sid) {
+    backBtn.style.display = ""; closeTabBtn.style.display = "none";
+    screenBtn.style.display = "none"; switchBtn.style.display = "none";
+    newBtn.style.display = "none"; remoteBtn.style.display = "none";
+    sendBtn.style.display = "none";
+    const mic = document.getElementById("mic-btn"); if (mic) mic.style.display = "none";
+    const clip = document.getElementById("attach-btn"); if (clip) clip.style.display = "none";
+    let ch = null;
+    try {
+      const r = await authedFetch("/api/session-chain?sid=" + encodeURIComponent(sid));
+      if (r.ok) ch = await r.json();
+    } catch {}
+    warnEl.classList.remove("info");
+    warnEl.classList.add("show", "info");
+    warnEl.innerHTML = "";
+    const txt = document.createElement("span");
+    txt.textContent = "👁 只读:" + shortSid(sid) + "…(不会拉取新消息,也不能发送)";
+    warnEl.appendChild(txt);
+    const link = (label, target, live) => {
+      const a = document.createElement("button");
+      a.className = "warn-go"; a.textContent = label;
+      a.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (live) { location.hash = "#s=" + encodeURIComponent(target); location.reload(); }
+        else openReadOnly(target);
+      });
+      warnEl.appendChild(a);
+    };
+    const prev = (ch || {}).prev || "";
+    const tail = (ch || {}).tail || "";
+    if (prev) link("⇡ 更早 " + shortSid(prev) + "…", prev, false);
+    if (tail && tail !== sid) link("⇣ 实时那段 " + shortSid(tail) + "…", tail, true);
   }
 
   // Trails the tab chips. Phone: just the current session's 4-char id (space is
@@ -9732,6 +9943,7 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     statuslineEl.innerHTML = ""; statuslineEl.style.display = "none"; lastStatusText = null;   // reset status bar
     metaExpanded = false;
     setSessionHash(sid);
+    checkSeam(sid);                 // is there a conversation BEFORE this one (a fork)?
     setMeta();
     refreshMetaName(sid);
     isPaused = false; sessionGone = false;
@@ -11228,7 +11440,11 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
       if (st === "disabled") {
         row("⚠", "", "no LLM configured");
       } else if (st === "error") {
-        row("⚠", "", "LLM call failed" + (res.error ? " (" + res.error + ")" : ""));
+        // The upstream's own reason, when it gave one — "LLM call failed (HTTPError)"
+        // reads the same whether the model name is wrong, the proxy is down or its
+        // token expired, and those want completely different fixing.
+        row("⚠", "", "LLM call failed" + (res.detail ? ": " + res.detail
+                                        : res.error ? " (" + res.error + ")" : ""));
       } else if (st === "ok") {
         row("✓", "", "no mistakes found");                     // the model did look and found nothing
       } else {
@@ -11417,7 +11633,45 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   }
 
   function updateLoadEarlier() {
-    loadEarlierEl.classList.toggle("show", hasMoreHistory && !!attachedSid);
+    loadEarlierEl.classList.toggle("show", (hasMoreHistory || !!_seamPrev) && !!attachedSid);
+    // At the TOP of a forked session: the rest of this conversation is in another file,
+    // under another id, and it is not reachable from here — its transcript has no pane,
+    // so nothing live can serve it. Offer it as a read-only view instead of ending the
+    // history at a seam with no explanation.
+    let seam = document.getElementById("seam-earlier");
+    if (!hasMoreHistory && _seamPrev) {
+      if (!seam) {
+        seam = document.createElement("button");
+        seam.id = "seam-earlier"; seam.className = "btn";
+        seam.style.cssText = "margin-left:8px;";
+        seam.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openReadOnly(_seamPrev);
+        });
+        loadEarlierEl.appendChild(seam);
+      }
+      seam.textContent = "⇡ 更早的在 " + shortSid(_seamPrev) + "…(只读)";
+      seam.title = "上下文满了,这个会话是从那一段 fork 过来的 —— 那段没有在跑的终端,只能只读查看";
+      loadEarlierBtn.style.display = "none";
+    } else if (seam) {
+      seam.remove();
+      loadEarlierBtn.style.display = "";
+    }
+  }
+  // The ancestor of the session being viewed, if it has one. Asked once per session,
+  // from the table the server keeps — not guessed from the transcript.
+  let _seamPrev = "", _seamFor = "";
+  async function checkSeam(sid) {
+    if (!sid || _seamFor === sid) return;
+    _seamFor = sid; _seamPrev = "";
+    try {
+      const r = await authedFetch("/api/session-chain?sid=" + encodeURIComponent(sid));
+      if (r.ok) {
+        const ch = await r.json();
+        if (sid === attachedSid) _seamPrev = ch.prev || "";
+      }
+    } catch {}
+    updateLoadEarlier();
   }
 
   // Live REWIND: surgically drop the given (now-rewound) entry _idx from the
@@ -11512,6 +11766,7 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     params.set("before_idx", String(earliestIdxLoaded));
     if (!earlierResp) params.set("users_only", "1");   // requests only
     if (!earlierPeer) params.set("skip_peer", "1");    // and none of another session's
+    if (READ_ONLY) params.set("readonly", "1");        // …of a session with no pane at all
     const resp = await authedFetch("/api/state?" + params.toString());
     if (!resp.ok) return false;
     const m = await resp.json();
@@ -11528,7 +11783,94 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   });
 
   // ---------- mismatch warning ----------
+  // ---------- the session forked (context ran out) ----------
+  // claude does not rename a session when it compacts: it starts a NEW one and writes
+  // the old conversation's summary into it as the first message ("continued from a
+  // previous conversation that ran out of context"), leaving a `continued-in` record at
+  // the end of the old file. Same tab, same claude process tree, new id — and a browser
+  // pinned to the old id goes silent while the terminal keeps scrolling, which is how
+  // this was found. The server reports the LAST id of the chain; we follow it.
+  //
+  // Nothing here may touch the terminal. The old session's process is still alive (both
+  // pid→sid records exist), so "close the old one" means dropping cc-web's binding —
+  // never /exit, never a new tab. If the attach does not come back `bound`, we say so
+  // and stop: a prompt offering to RESUME would open a second tab on a conversation
+  // that is already running.
+  // The offer comes FIRST, because following it CLOSES the tab you are looking at. A
+  // forked session keeps its chip in the bar, and switching silently would either leave
+  // two chips for one conversation — one of them frozen for ever — or close one under
+  // your hands. So: a bar with a button, you press it, then the old chip goes and the
+  // new id opens in its place. Same pid, same pane, same claude.
+  let _forkAsked = "";
+  function offerFork(newSid) {
+    if (!newSid || newSid === attachedSid || _forkAsked === newSid || _forkSwitching) return;
+    _forkAsked = newSid;
+    if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }   // this file is finished
+    stopHeartbeat();
+    warnEl.classList.add("show", "info");
+    warnEl.innerHTML = "";
+    const txt = document.createElement("span");
+    txt.textContent = "↻ 上下文满了,这个会话已 fork 到 " + String(newSid).slice(0, 8)
+                    + "… —— 旧的这份不再更新。";
+    const go = document.createElement("button");
+    go.className = "warn-go"; go.textContent = "切过去";
+    go.addEventListener("click", (e) => { e.stopPropagation(); followFork(newSid); });
+    warnEl.appendChild(txt); warnEl.appendChild(go);
+  }
+  let _forkSwitching = false;
+  async function followFork(newSid) {
+    if (_forkSwitching || !newSid || newSid === attachedSid) return;
+    _forkSwitching = true;
+    const oldSid = attachedSid, label = attachedName;
+    try {
+      if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+      stopHeartbeat();
+      let data = null;
+      try {
+        const r = await authedFetch("/api/attach", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ claude_session_id: newSid }), timeoutMs: 20000,
+        });
+        if (r.ok) data = await r.json();
+      } catch {}
+      if (!data || data.result !== "bound") {
+        showForkNotice(newSid, false);
+        schedulePoll(4000);                 // leave the old view alone and keep it honest
+        return;
+      }
+      // Open the new id, THEN close the old chip: closeTab() on the session you are
+      // viewing falls through to whatever tab is next, which is not where you asked to
+      // go. By this point attachedSid is the new one, so the old chip just goes.
+      entryCache = []; lastIdx = null; lastEpoch = null; earliestIdxLoaded = null;
+      transcriptEl.innerHTML = "";
+      enterTranscript(newSid, label);       // …which clears the banner, so say it after
+      if (oldSid && oldSid !== newSid) {
+        closeTab(oldSid);                   // the web tab only — iTerm is not touched
+        try {                               // and on the server, let go of the dead id
+          await authedFetch("/api/detach", {
+            method: "POST", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ claude_session_id: oldSid }),
+          });
+        } catch {}
+      }
+      showForkNotice(newSid, true);
+    } finally {
+      _forkSwitching = false;
+    }
+  }
+  function showForkNotice(newSid, ok) {
+    warnEl.classList.remove("info");
+    warnEl.classList.add("show");
+    warnEl.textContent = ok
+      ? "↻ 已切到 " + String(newSid).slice(0, 8) + "…(同一个 tab、同一个 claude,只是换了 id)"
+      : "⚠ 切到 " + String(newSid).slice(0, 8) + "… 没成功 —— 它还在同一个终端 tab 里跑,从列表里打开它";
+    // Gone in a few seconds. It is a receipt for something that already happened —
+    // leaving it up means a bar across the top for the rest of the session.
+    if (ok) setTimeout(() => warnEl.classList.remove("show", "info"), 4000);
+  }
+
   function flagMismatch(receivedSid) {
+    warnEl.classList.remove("info");
     warnEl.classList.add("show");
     warnEl.textContent = "⚠ session mismatch — receiving entries with sid " + String(receivedSid).slice(0,8) + " but attached to " + attachedShort + "…  · tap to re-verify";
   }
@@ -11607,6 +11949,7 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
 
   // ---------- back / detach ----------
   backBtn.addEventListener("click", () => {
+    if (READ_ONLY) { leaveReadOnly(); renderTabBar(); showPicker(); return; }
     if (attachedSid) saveTabState(attachedSid);   // snapshot so returning is instant
     attachedSid = null; attachedShort = ""; attachedName = ""; attachedTab = "";
     warnEl.classList.remove("show");
@@ -11956,6 +12299,7 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     const tailOpen = tailBox.style.display === "block";
     const screenOpen = screenModal.classList.contains("show");
     const switchOpen = switchMenu.style.display !== "none";
+    const linksOpen = linksModal.classList.contains("show");
 
     // Digit picks a tab while the tab list is open.
     if (switchOpen && /^[1-9]$/.test(e.key)) {
@@ -11966,7 +12310,7 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     }
     // No popup open: a digit jumps to the tab-bar chip labeled tN (its terminal
     // tab-index, tab_index+1). e.g. press 6 → the tab shown as "t6".
-    if (!switchOpen && !tailOpen && !screenOpen && /^[1-9]$/.test(e.key)) {
+    if (!switchOpen && !tailOpen && !screenOpen && !linksOpen && /^[1-9]$/.test(e.key)) {
       const n = parseInt(e.key, 10);
       const t = openTabs.find(ot => ot.ti != null && ot.ti + 1 === n);
       if (t) {
@@ -12003,12 +12347,16 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
       case "Escape":
         // In the screen popup, Esc sends a REAL ESC to the tab (cancel a menu/
         // prompt), NOT close the window — use x / q / ✕ to close it.
-        if (screenOpen) { e.preventDefault(); document.getElementById("key-esc").click(); }
+        if (linksOpen) { e.preventDefault(); linksModal.classList.remove("show"); }
+        else if (screenOpen) { e.preventDefault(); document.getElementById("key-esc").click(); }
         else if (tailOpen) { e.preventDefault(); tailBox.style.display = "none"; }
         else if (switchOpen) { e.preventDefault(); hideSwitchMenu(); }
         break;
       case "x": case "X": case "q": case "Q":
-        if (tailOpen) { e.preventDefault(); tailBox.style.display = "none"; }
+        // The links popup sits OVER everything else, so it closes first — same two keys
+        // the screen window and the tail box already answer to.
+        if (linksOpen) { e.preventDefault(); linksModal.classList.remove("show"); }
+        else if (tailOpen) { e.preventDefault(); tailBox.style.display = "none"; }
         else if (screenOpen) { e.preventDefault(); closeScreenModal(); }
         else if (switchOpen) { e.preventDefault(); hideSwitchMenu(); }
         break;
@@ -12055,6 +12403,7 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   }
   function keepAlive() { activityDeadline = Date.now() + _activityWindow(); idlePollDelay = POLL_INTERVAL_MS; }
   function schedulePoll(delay) {
+    if (READ_ONLY) return;      // a read-only view fetches ONCE; see openReadOnly
     if (pollTimer) clearTimeout(pollTimer);
     pollTimer = setTimeout(pollOnce, delay);
   }
@@ -12065,6 +12414,7 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   // successful poll (server responded + ingested) so fresh can report it.
   async function pollOnce(signal) {
     pollTimer = null;
+    if (READ_ONLY) return false;              // …and never asks for anything newer
     if (!attachedSid) return false;
     if (isPaused) return false;
     if (document.hidden) { schedulePoll(POLL_INTERVAL_MS); return false; }
@@ -12099,6 +12449,9 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
       if (!resp.ok) { setStatus("err"); return; }
       const m = await resp.json();
       if (sid !== attachedSid) return;   // switched away during json() → don't ingest into the new session
+      // The conversation moved to a new id (context ran out → fork). Everything below
+      // would be read out of a file that has stopped growing, so follow it first.
+      if (m.continued_in && m.continued_in !== sid) { offerFork(m.continued_in); return; }
       claudeIdle = m.claude_idle === true;
       // Just went busy → idle: keep watching for the same 30s. The end of a turn is not
       // the end of what appears on screen — a hook runs, a background shell prints, an
@@ -12193,7 +12546,9 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
       hbBusy = false, hbTicker = null, hbEl = null, hbFrozen = false, _lineSeq = 0,
       hbLastChange = 0,  // when the live tail last actually changed (ms)
       hbAwayAt = 0,      // when the page last stopped watching this session (hidden/paused/detached)
-      hbGraceUntil = 0;  // keep the live view fetching even though the jsonl says idle (see pokeLive)
+      hbGraceUntil = 0,  // keep the live view fetching even though the jsonl says idle (see pokeLive)
+      hbQuiet = false,   // …and keep it OFF SCREEN until that fetching finds something
+      hbBaseline = null; // the screen as it was when the window opened (nothing yet = null)
   // `!cmd` — a shell command typed as the request — runs entirely inside claude's TUI,
   // and its two jsonl records (<bash-input> and <bash-stdout>) are written TOGETHER when
   // it finishes (measured 36-47ms apart). So for the whole run there is nothing in the
@@ -12206,10 +12561,16 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   // never by reading what the TUI printed ("esc to interrupt" and friends are chrome,
   // and chrome changes between releases).
   const HB_GRACE_MS = 30000;
+  // Checking is not the same as showing. The window keeps ASKING; it only puts
+  // something on screen if the answer contains something — "✱ Cogitated for 8m 46s · 7
+  // shells still running" over an empty prompt is the idle screen, not news, and a box
+  // that appears to say nothing is worse than no box. hbQuiet stays true until a fetch
+  // in this window actually brings content.
   function pokeLive() {
     if (!attachedSid) return;
     hbGraceUntil = Date.now() + HB_GRACE_MS;
-    hbDelay = HB_BASE; hbNextAt = 0;        // …and look NOW, not at the end of a backoff
+    hbQuiet = true; hbBaseline = null;
+    hbDelay = HB_BASE; hbNextAt = 0;        // look NOW, not at the end of a backoff
     syncHeartbeat();                        // (re)start the ticker if idle had stopped it
   }
   const hbInGrace = () => Date.now() < hbGraceUntil;
@@ -12397,9 +12758,18 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   // busy(fetch)/idle(age-out) each second. No separate start/freeze — idle just
   // stops fetching and lets committed blocks run their countdown, then goes ✓.
   function syncHeartbeat() {
+    if (READ_ONLY) { stopHeartbeat(); return; }   // nothing is being generated to show
     if (!attachedSid || document.hidden || isPaused) { stopHeartbeat(); return; }
     if (attachedSid !== hbSid) _hbReset();
-    ensureHb(); hbShow();
+    // The element goes in only when there is something to put in it. An EMPTY live
+    // block is still a box with a pulsing dot and a "· idle" strip, and that reads as
+    // "it is refreshing" just as loudly as stale content did — measured in a browser on
+    // a real idle session: present for the whole 35s with nothing in it.
+    ensureHb();
+    // `_prevIdle === false` — the SERVER has said busy — rather than `!claudeIdle`,
+    // whose initial value is false before the first poll has answered. That one word
+    // was a live block flashing up for the first ~3s of every page load.
+    if (hbBuf.length || hbSimple.length || _prevIdle === false) hbShow(); else hbHide();
     if (!hbTicker) { hbDelay = HB_BASE; hbNextAt = Date.now(); hbTicker = setInterval(hbTick, 1000); }
     hbTick();
   }
@@ -12409,10 +12779,10 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     // Idle, but we sent something less than HB_GRACE_MS ago (or something is still
     // moving on screen) → keep watching. A `!cmd` lives entirely in this window.
     if (claudeIdle && hbInGrace()) {
-      hbFrozen = false; ensureHb().classList.remove("idle");
+      hbFrozen = false;
       if (Date.now() >= hbNextAt && !hbBusy) hbFetch();
       sweepBuf();
-      hbPaint();
+      if (!hbQuiet) { ensureHb().classList.remove("idle"); hbPaint(); }
       return;
     }
     if (claudeIdle) {                          // idle: turn done → whatever's still shown is final. Convert the
@@ -12431,6 +12801,7 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
       ensureHb().classList.add("idle");        // ✓ status; outer live-frame off (the commit box carries its own)
       if (hbEl && !hbBuf.length) hbEl._stat.textContent = "";
       hbPaint();
+      if (!hbBuf.length) hbHide();             // nothing left to read → nothing to look at
       if (!hbBuf.length) { clearInterval(hbTicker); hbTicker = null; }   // fully idle+empty → stop ticking
       return;
     }
@@ -12473,15 +12844,27 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
         else if (typeof d.full === "string") {
           hbDelay = HB_BASE; hbFrame = d.full ? d.full.split("\n") : []; hbVer = d.ver || "";
           hbLastChange = Date.now();
-          if (hbInGrace() && d.full) hbGraceUntil = Date.now() + HB_GRACE_MS;   // still producing → stay
+          // The FIRST frame of a quiet window is the baseline, not news. An idle screen
+          // is full of things that look like activity — "✱ Sautéed for 18s · done 15:37
+          // · 3 shells still running", the memo banner, the line you typed — and showing
+          // that the moment a window opens reads as "it is working again" when nothing
+          // has happened. Silence breaks only when the screen DIFFERS from the baseline.
+          if (hbQuiet) {
+            if (hbBaseline === null) hbBaseline = d.full;
+            else if (d.full !== hbBaseline) { hbQuiet = false; hbBaseline = d.full; }
+          }
+          if (hbInGrace() && !hbQuiet) hbGraceUntil = Date.now() + HB_GRACE_MS;   // producing → stay
           stitchFrame(hbFrame); _st.textContent = `${d.full.length}B/${hbFrame.length}L`;
         } else if (d.changed && d.base === hbVer) {
           hbDelay = HB_BASE; hbLastChange = Date.now();
           // Only a SIGNIFICANT change renews the window — the same test the screen poll
           // uses (POLL_SIGNIF_LINES). A spinner or an elapsed timer touches 1-2 lines a
-          // second and would otherwise keep every session polling for ever.
-          if (hbInGrace() && (d.changed.length >= POLL_SIGNIF_LINES || d.scroll))
-            hbGraceUntil = Date.now() + HB_GRACE_MS;
+          // second and would otherwise keep every session polling for ever. That same
+          // test is what breaks the silence: real output, not a ticking clock.
+          if (d.changed.length >= POLL_SIGNIF_LINES || d.scroll) {
+            if (hbInGrace()) hbGraceUntil = Date.now() + HB_GRACE_MS;
+            hbQuiet = false; hbBaseline = null;
+          }
           const k = d.scroll || 0, prev = hbFrame, lines = [];
           for (let i = 0; i < d.n; i++) { const j = i + k; lines[i] = (j >= 0 && j < prev.length) ? prev[j] : ""; }
           for (const [i, v] of d.changed) if (i >= 0 && i < d.n) lines[i] = (typeof v === "string") ? v : v.c.repeat(v.n);
@@ -12490,13 +12873,22 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
           _st.textContent = `Δ${b}B/${d.changed.length}L`;
         } else { hbDelay = HB_BASE; hbVer = ""; }   // base mismatch → next fetch full
       }
-      hbShow();
-      scrollToBottom();   // keep the newest line in view (only if already near bottom)
+      if (hbQuiet) hbHide();          // checking in the background: nothing on screen
+      else {
+        hbShow();
+        scrollToBottom();   // keep the newest line in view (only if already near bottom)
+      }
     } catch { hbDelay = Math.min(hbDelay * 2, HB_MAX); }
     finally { hbBusy = false; hbNextAt = Date.now() + hbDelay; sweepBuf(); hbPaint(); }
   }
   // keep the heartbeat pinned below the last message after new content arrives
-  function hbReattach() { if (hbTicker || hbFrozen) hbShow(); }
+  // Re-pin the live block under the newest message — but only if it HAS anything. New
+  // messages arriving is not a reason to put an empty box on the page (the other half of
+  // "一显示, 我就以为还在刷新呢": syncHeartbeat was fixed first and this one still did it).
+  function hbReattach() {
+    if (!(hbTicker || hbFrozen)) return;
+    if (hbBuf.length || hbSimple.length) hbShow(); else hbHide();
+  }
 
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) { stopAuto(); stopHeartbeat(); return; }   // hidden → stop screen auto-reload + heartbeat
@@ -12510,7 +12902,7 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   // ---------- send ----------
   async function send() {
     const text = inputEl.value;
-    if (!attachedSid) return;
+    if (READ_ONLY || !attachedSid) return;
     // `/exit` (or `/quit`) typed here means the same thing as the ⏏ buttons, so run the
     // same path instead of posting it as a prompt: claude would quit either way, but
     // then the tab would sit at a shell prompt and this web tab would keep polling a

@@ -65,10 +65,14 @@ def main():
                   {"type": "tool_use", "id": "a", "name": "Bash",
                    "input": {"command": "ls", "description": "Update the 3 en strings"}}])
     br = cc_web._trim_brief(turn)
-    check("brief keeps the thinking when the turn has no text",
-          kinds(br) == ["thinking", "tool_use"], str(kinds(br)))
+    # As TEXT, not as a labelled thinking block: in this turn it is the answer, not
+    # working-out. One rule, one place — the two-ended version of this (server sends a
+    # `thinking` kind, browser learns to render it) shipped half-done, because brief has
+    # its own filter at BOTH ends and only one of them was changed.
+    check("brief turns a thinking-only turn into the reply itself",
+          kinds(br) == ["text", "tool_use"], str(kinds(br)))
     check("...with the sentence intact, not a summary of it",
-          texts(br, "thinking") == [SAID], str(texts(br, "thinking"))[:80])
+          texts(br, "text") == [SAID], str(texts(br, "text"))[:80])
     check("...and the tool call still comes with it",
           any(b.get("desc") == "Update the 3 en strings"
               for b in br["message"]["content"] if b.get("type") == "tool_use"),
@@ -88,14 +92,14 @@ def main():
                   {"type": "text", "text": "   \n"},
                   {"type": "tool_use", "id": "a", "name": "Bash", "input": {"command": "ls"}}])
     check("...and an empty text block does not count as having said something",
-          kinds(cc_web._trim_brief(turn)) == ["thinking", "tool_use"],
+          kinds(cc_web._trim_brief(turn)) == ["text", "tool_use"],
           str(kinds(cc_web._trim_brief(turn))))
     # Several thinking blocks, which is the normal shape (the first is often empty).
     turn = entry([{"type": "thinking", "thinking": ""},
                   {"type": "thinking", "thinking": SAID},
                   {"type": "tool_use", "id": "a", "name": "Bash", "input": {"command": "ls"}}])
     check("an empty thinking block is skipped, the real one is kept",
-          texts(cc_web._trim_brief(turn), "thinking") == [SAID])
+          texts(cc_web._trim_brief(turn), "text") == [SAID])
 
     print("=== medium/full were never the problem, and must not change ===")
     turn = entry([{"type": "thinking", "thinking": SAID},
@@ -105,6 +109,22 @@ def main():
         print("  --    (no _trim_medium to check; brief is where the filter lives)")
     else:
         check("medium still carries the thinking", "thinking" in kinds(md), str(kinds(md)))
+
+    print("=== and the page needs no rule of its own ===")
+    # This is the point of converting server-side. The browser's brief filter is a second
+    # reading of "what counts as content" — text + tool_use — and the first attempt at
+    # this fix left the rule in BOTH, so the server sent the thinking and the page threw
+    # it away on arrival (measured in a browser: server 3 blocks, DOM 0). The page should
+    # have nothing to say about thinking in brief at all.
+    idx = open(os.path.join(ROOT, "static", "index.html"), encoding="utf-8").read()
+    brief = idx[idx.index('if (renderMode === "brief") {'):]
+    brief = brief[:brief.index("// all mode")]
+    check("the brief branch has no thinking rule of its own",
+          "thinking" not in brief, "a second copy of the rule is how this broke")
+    # medium/full still carry real thinking blocks — there it sits beside a text block
+    # and IS working-out, which is a different thing wearing the same name.
+    check("...while medium/full keep the labelled thinking block they always had",
+          'b.kind === "thinking"' in idx and 'div.className = "msg thinking"' in idx)
 
     print("=== 'what did it last say' answers with it too ===")
     # The same question is asked by the list row, by /api/live's anchor and by the reply

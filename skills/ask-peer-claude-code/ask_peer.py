@@ -237,18 +237,47 @@ def _resolve_to(base, token, to):
     except Exception as e:
         return None, f"could not list tabs to resolve '{to}': {e}"
     sids = [t.get("sid", "") for t in tabs if t.get("sid")]
+
+    def _forked(want):
+        """The id moved. A session that runs out of context is FORKED: claude ends the
+        old transcript with a `continued-in` record and carries on under a NEW id — same
+        tab, same process tree, new file. So an id written down an hour ago can simply
+        stop matching, and the worse case is that it still matches something: a session
+        whose file stopped growing, whose reply never comes. The host knows the chain
+        (it keeps a table of the links); ask it rather than guessing here."""
+        try:
+            ch = _req("GET", f"{base}/api/session-chain?sid={want}", token, timeout=20)
+        except Exception:
+            return None
+        tail = (ch or {}).get("tail") or ""
+        if tail and tail != want and tail in sids:
+            return tail
+        return None
+
     if _UUID.match(to):
         # A full id used to be accepted WITHOUT checking this host — so with
         # auto-search the first candidate (local) always won and every later call
         # came back 409 "session not bound" even when the session was on another
         # machine. Verify, so the search can move on to the next host.
-        return (to, None) if to in sids else (None, f"session {to[:8]} not live on this host")
+        if to in sids:
+            return to, None
+        live = _forked(to)
+        if live:
+            return live, (f"{to[:8]} 已 fork(上下文满)→ {live[:8]};发给活着的那个。"
+                          f"以后用 {live[:8]}")
+        return None, f"session {to[:8]} not live on this host"
     hits = [s for s in sids if s.startswith(to)]   # prefer prefix (safer than substring)
     if not hits:
         hits = [s for s in sids if to in s]        # fall back to substring
     if len(hits) == 1:
         return hits[0], f"resolved '{to}' → {hits[0]}"
     if not hits:
+        # …and a PREFIX of a forked id matches no live tab at all, which is exactly what
+        # a peer id from before a fork looks like. The endpoint resolves prefixes too.
+        live = _forked(to)
+        if live:
+            return live, (f"'{to}' 指的那个会话已 fork(上下文满)→ {live[:8]};发给活着的那个。"
+                          f"以后用 {live[:8]}")
         return None, f"no live session id contains '{to}'. live ids: {sids}"
     return None, f"'{to}' is ambiguous — matches {hits}; use a longer id"
 
@@ -537,12 +566,17 @@ def main():
         local = _local_ip()
         candidates = [local] + [h for h in _known_hosts() if h != local]
     host = full = base = None
+    moved_note = ""
     tried = []
     for h in candidates:
         for b in _bases(h):           # https://<name>:8443 first, then http://<h>:8765
             f_id, rnote = _resolve_to(b, token, a.to)
             if f_id:
                 host, full, base = h, f_id, b
+                # Keep the note when it says the id MOVED — the caller is holding a
+                # stale one and has no other way to find that out.
+                if rnote and f_id != a.to:
+                    moved_note = rnote
                 break
             tried.append(f"{b}: {rnote}")
         if full:
@@ -564,7 +598,7 @@ def main():
         except Exception as e:
             print(json.dumps({"status": "error", "note": f"cannot read screen: {e}"}))
             return
-        print(json.dumps({"status": "screen", "host": host,
+        print(json.dumps({"status": "screen", "host": host, "to": full, "note_id": moved_note,
                           "screen": scr.get("screen", "")}, ensure_ascii=False))
         return
 
@@ -584,7 +618,7 @@ def main():
         tr = st.get("transcript", [])
         earliest = tr[0].get("_idx") if tr else None
         more = st.get("has_more_history")
-        print(json.dumps({"status": "history", "host": host,
+        print(json.dumps({"status": "history", "host": host, "to": full, "note_id": moved_note,
                           "transcript": _render_transcript(st),
                           "earliest_idx": earliest, "has_more_history": more,
                           "epoch": st.get("epoch"),
@@ -613,7 +647,7 @@ def main():
         print(json.dumps(_one_task(base, token, host, a.to), ensure_ascii=False, indent=1))
         return
     if a.no_send:
-        print(json.dumps({"status": "peek", "host": host, "idle": st0.get("claude_idle"),
+        print(json.dumps({"status": "peek", "host": host, "to": full, "note_id": moved_note, "idle": st0.get("claude_idle"),
                           "pending_confirm": st0.get("pending_confirm"),
                           "since_idx": baseline,
                           "activity": _activity(st0),
@@ -730,7 +764,7 @@ def main():
             if any(needle in u for u in _user_texts(st)):
                 delivered = True
                 break
-        print(json.dumps({"status": "sent", "host": host, "delivered": delivered,
+        print(json.dumps({"status": "sent", "host": host, "to": full, "note_id": moved_note, "delivered": delivered,
                           "peer_idle": last_idle,
                           "elapsed": round(time.time() - t0, 1),
                           "note": ("message landed in the peer's transcript"
@@ -772,7 +806,7 @@ def main():
                 status = "maybe_error" if _ERR_RE.search(reply[-400:]) else "done"
                 note = ("looks like an API/error state — consider re-sending '继续'"
                         if status == "maybe_error" else "")
-                out = {"status": status, "host": host, "reply": reply,
+                out = {"status": status, "host": host, "to": full, "note_id": moved_note, "reply": reply,
                        "activity": _activity(st),
                        "idle": True, "pending_confirm": None,
                        "elapsed": round(time.time() - t0, 1),

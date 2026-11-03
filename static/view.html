@@ -193,6 +193,7 @@ body {
     <button id="fv-fav" class="fv-ic" title="收藏(会出现在 cc-web 文件浏览器的 Favorites 里)">☆</button>
     <button id="fv-copy" class="fv-ic" title="复制全文">⧉</button>
     <button id="fv-link" class="fv-ic" title="复制这个页面的链接">🔗</button>
+    <a id="fv-dl" class="fv-ic" title="下载(存成文件,用它原来的名字)">⤓</a>
     <a id="fv-open" class="fv-ic" target="_blank" rel="noopener" title="原始文件(浏览器直接打开)">↗</a>
     <a id="fv-home" class="fv-home" href="/">cc-web</a>
   </div>
@@ -204,6 +205,8 @@ body {
   </div>
 
 <script src="/static/vendor/marked.min.js"></script>
+<!-- Same math tokeniser as the app: markdown must not touch $…$ / $$…$$. -->
+<script src="/static/md-math.js"></script>
 <script>
 (() => {
   "use strict";
@@ -279,8 +282,9 @@ body {
     _katexP = (async () => {
       _loadCSS("https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css");
       await _loadScript("https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js");
-      await _loadScript("https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js");
-      return window.renderMathInElement;
+      // Core only — the auto-render contrib's delimiter scan is what ate prices
+      // ("一杯 $5,一份 $6"). static/md-math.js decides what is math; this just renders it.
+      return window.katex;
     })();
     _katexP.catch(() => { _katexP = null; });
     return _katexP;
@@ -291,13 +295,18 @@ body {
     { left: "$", right: "$", display: false },
     { left: "\\(", right: "\\)", display: false },
   ], throwOnError: false, ignoredTags: ["script", "noscript", "style", "textarea", "pre", "code"] };
-  function autoRenderMath(el) { loadKatex().then(fn => { try { fn(el, _katexOpts); } catch {} }).catch(() => {}); }
+  function autoRenderMath(el) {
+    loadKatex().then(katex => {
+      try { window.ccRenderMathIn && window.ccRenderMathIn(el, katex); } catch {}
+    }).catch(() => {});
+  }
   function _warnNoMarked() { console.warn("marked.min.js missing — markdown shown as text"); }
   // renderMarkdown()'s last step turns bare URLs in the text into links. It lived in the
   // app's scope; without it here the whole function threw a ReferenceError, the throw
   // landed in a promise nobody awaited (so window.onerror saw nothing either), and the
   // md view was simply blank while raw — which does not go through it — was fine.
   const URL_RE = /(https?:\/\/[^\s<>"'）)\]]+)/g;
+  if (window.ccUseMathExtension && typeof marked !== "undefined") window.ccUseMathExtension(marked);
   const _escHtml = (s) => String(s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const _mathRe = /\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$\s][^$\n]*[^$\s]\$/;
@@ -307,7 +316,7 @@ body {
     // across text nodes so KaTeX can't pair the delimiters (multi-line display
     // math then showed up raw). LaTeX treats a newline as whitespace, so this is
     // safe. Inline $…$ is single-line by construction, unaffected.
-    let src = (text || "").replace(/\$\$[\s\S]*?\$\$/g, m => m.replace(/\s*\n\s*/g, " "));
+    let src = (text || "");   // the $$…$$ newline collapse lives in the tokeniser now
     let html = "";
     if (typeof marked === "undefined" || !marked || typeof marked.parse !== "function") {
       // The renderer itself never loaded — i.e. static/vendor/marked.min.js is
@@ -584,7 +593,10 @@ body {
       // Formulas render without being asked here. In the transcript that is a per-message
       // choice (⚙ latex) because the cost repeats; a document you opened on purpose is
       // one element, once — and a .md full of raw $\frac{}{}$ is not a rendered document.
-      if (_mathRe.test(st.text)) { try { autoRenderMath(d, null); } catch {} }
+      // The spans the tokeniser produced are the answer; _mathRe only ever guessed.
+      if ((window.ccHasMath && window.ccHasMath(d)) || _mathRe.test(st.text)) {
+        try { autoRenderMath(d, null); } catch {}
+      }
     } else if (st.view === "csv") {
       fvBody.appendChild(fvTable(st.text, st.ext === "tsv" ? "\t" : ","));
     } else if (st.view === "jsonl") {
@@ -685,6 +697,13 @@ body {
     fvNameEl.textContent = path.split("/").pop();
     fvNameEl.title = path;
     fvEl("fv-open").href = fsFileUrl(path);
+    // Save, under the name it already has. A real <a download>, so long-press /
+    // right-click behave like any download link — and it is set from the PATH, not from
+    // the text we loaded, so it also works for the files this page refuses to render
+    // (over 2MB) and for whatever the server would have redirected here.
+    const dl = fvEl("fv-dl");
+    dl.href = fsFileUrl(path) + "&download=1";
+    dl.setAttribute("download", path.split("/").pop());
     syncFav(path);
     const url = "/api/fs/file?path=" + encodeURIComponent(path) + "&raw=1";
     // HEAD for the size first: refusing a 10MB log should not mean downloading it. (It

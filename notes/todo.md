@@ -44,3 +44,5 @@ optimise only if it is actually slow.
 doors to searching (the picker's search, the in-session find); a third would be the
 mistake the streaming-search endpoint was deleted for — more ways to look for something
 than there are questions being asked.
+
+---

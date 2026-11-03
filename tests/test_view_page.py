@@ -147,6 +147,14 @@ def main():
         check("no session list, no transcript, no tab bar on this page",
               not any(none.values()), str(none))
 
+        dl = drv.js("""
+          const a = document.getElementById('fv-dl');
+          return { href: a.getAttribute('href') || '', name: a.getAttribute('download') || '' };
+        """)
+        check("...and a download button, saving under the file's own name",
+              dl["href"].includes("download=1") if hasattr(dl["href"], "includes")
+              else ("download=1" in dl["href"] and dl["name"] == "doc.md"), str(dl))
+
         print("=== each kind read the way it should be ===")
         r = view("data.json")
         check("a .json is pretty-printed", r["cur"] == "json" and '"a": 1' in r["text"], r["text"][:60])

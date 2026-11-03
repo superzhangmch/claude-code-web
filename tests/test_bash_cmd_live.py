@@ -98,13 +98,17 @@ def main():
           "if (claudeIdle && hbInGrace())" in tick
           and tick.index("if (claudeIdle && hbInGrace())") < tick.index("hbFrozen = true"),
           "the grace branch must come BEFORE the freeze")
-    fetch = src[src.index("async function hbFetch"):][:3000]
+    fetch = src[src.index("async function hbFetch"):][:5200]
     check("a significant change renews the window",
-          "d.changed.length >= POLL_SIGNIF_LINES || d.scroll" in fetch)
+          "if (d.changed.length >= POLL_SIGNIF_LINES || d.scroll) {" in fetch
+          and "hbGraceUntil = Date.now() + HB_GRACE_MS;" in fetch)
     # A spinner is one line a second. Renewing on that would keep every session polling
     # for ever, which is the cost this whole mechanism has to stay under.
     check("...and a 1-2 line tick does NOT (that is a spinner, not output)",
           "POLL_SIGNIF_LINES = 3" in src and "d.changed.length >= POLL_SIGNIF_LINES" in fetch)
+    check("...nor does the mere passage of time inside the window",
+          "hbGraceUntil = Date.now() + HB_GRACE_MS;   // producing → stay" in fetch
+          and "if (hbInGrace() && !hbQuiet)" in fetch)
     # …and the other edge the window covers: a turn that just ENDED. The screen keeps
     # moving after end_turn (a hook, a background shell, an auto-compact), and none of
     # that reaches the jsonl either. Edge-triggered per session, so merely opening an
@@ -123,6 +127,37 @@ def main():
                     ("async function postQuickReply", "answering a TUI prompt")):
         i = src.index(fn)
         check(f"...including {why}", "pokeLive()" in src[i:i + 3000], fn)
+
+    print("=== checking is not showing ===")
+    # "如果久没更新. 没必要显示啊. 只是说如果有, 要展示. 否则是背后默默检查" — the window
+    # keeps ASKING; a box that appears to say "✱ Cogitated for 8m 46s" over an empty
+    # prompt is the idle screen, not news.
+    check("the window starts quiet", "hbQuiet = true; hbBaseline = null;" in src)
+    # And stays quiet through the FIRST frame: an idle screen is full of things that
+    # read as activity ("✱ Sautéed for 18s · done 15:37 · 3 shells still running", the
+    # memo banner, the line you typed). Reported twice — "一显示, 我就以为还在刷新呢".
+    fetch0 = src[src.index("async function hbFetch"):][:5200]
+    check("...the first frame is a BASELINE, not news",
+          "if (hbBaseline === null) hbBaseline = d.full;" in fetch0)
+    check("...and silence breaks only when the screen DIFFERS from it",
+          "else if (d.full !== hbBaseline) { hbQuiet = false;" in fetch0)
+    check("...or when real output arrives (>=3 lines / a scroll), never a 1-line tick",
+          "if (d.changed.length >= POLL_SIGNIF_LINES || d.scroll) {" in fetch0
+          and "hbQuiet = false; hbBaseline = null;" in fetch0)
+    check("...and while quiet nothing is put on the page at all",
+          "if (hbQuiet) hbHide();" in fetch0)
+    check("...and an idle session inside it paints only once something arrived",
+          "if (!hbQuiet) { ensureHb().classList.remove(\"idle\"); hbPaint(); }" in tick)
+
+    print("=== the bar that carries the switch is readable ===")
+    # Dark-red ground with near-black ink on the cream theme: --warn is light on dark
+    # and DARK on light, so one hardcoded ink cannot serve both.
+    check("each theme sets ink to go with its own --warn ground",
+          "body.light #warn { color: #fff; }" in src and "body.pure #warn {" in src)
+    check("...and an actionable notice is not dressed as an error",
+          "#warn.info {" in src and 'warnEl.classList.add("show", "info")' in src)
+    check("...with the other notices clearing that look",
+          src.count('warnEl.classList.remove("info")') >= 2)
 
     print("=== nothing here reads the TUI's own words ===")
     # The rule for this fix: jsonl structure, and bytes moving. Not strings the TUI

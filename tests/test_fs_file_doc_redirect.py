@@ -56,9 +56,9 @@ def main():
     img = os.path.join(home, "b.png"); open(img, "wb").write(b"\x89PNG\r\n\x1a\n" + b"0" * 50)
     big = os.path.join(home, "big.txt"); open(big, "w").write("x" * (3 * 1024 * 1024))
 
-    def call(p, method="GET", dest="document", raw=""):
-        r = cc_web.fs_file(Req(method), p, token="t", raw=raw, authorization="Bearer t",
-                           sec_fetch_dest=dest)
+    def call(p, method="GET", dest="document", raw="", download=""):
+        r = cc_web.fs_file(Req(method), p, token="t", raw=raw, download=download,
+                           authorization="Bearer t", sec_fetch_dest=dest)
         return r
 
     print("=== a text file, opened as a page ===")
@@ -91,6 +91,17 @@ def main():
         check(f"{name} still gets the file", type(got).__name__ == "FileResponse",
               type(got).__name__)
     check("an image still gets the file", type(call(img)).__name__ == "FileResponse")
+    # ⤓ — save it, under the name it already has. Without `filename=` the browser
+    # renders it inline and "save as" offers the URL's last segment, which here is the
+    # word `file`.
+    dlr = call(doc, download="1")
+    check("&download=1 is an attachment, not the reading page",
+          type(dlr).__name__ == "FileResponse" and dlr.filename == "a.txt", type(dlr).__name__)
+    check("...and it says so in the header",
+          "attachment" in (dlr.headers.get("content-disposition") or ""),
+          dlr.headers.get("content-disposition"))
+    check("...with the ORIGINAL name, even one with spaces and CJK",
+          call(os.path.join(home, "卡片 现状&v7.md"), download="1").filename == "卡片 现状&v7.md")
     # A PAGE is not a document to read the source of — it was served as its own markup
     # once, through here. Source files are: they get colour and line numbers there.
     for name, want in (("report.html", "FileResponse"), ("icon.svg", "FileResponse"),

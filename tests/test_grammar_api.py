@@ -179,6 +179,44 @@ def main():
         shutil.rmtree(home, ignore_errors=True)
         httpd.shutdown()
 
+    print("=== when the LLM refuses, say WHY ===")
+    # Reported as "⚠LLM call failed (HTTPError)" — the same message whether the model
+    # name is wrong, the proxy is not running, or its upstream token expired. (It was the
+    # last one: litellm answered 403 "BedrockException Invalid Authentication — The
+    # security token included in the request is invalid", and finding that out meant
+    # re-issuing the call by hand with the conf's key.)
+    import io
+    _root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sys.path.insert(0, _root)
+    import cc_web                      # pure helper; this test drives the server by HTTP
+    err = urllib.error.HTTPError("http://x/v1/chat/completions", 403, "Forbidden", {},
+                                 io.BytesIO(json.dumps({"error": {"message":
+                                     "litellm.AuthenticationError: BedrockException Invalid "
+                                     "Authentication - the token is invalid"}}).encode()))
+    d = cc_web._llm_err_detail(err)
+    check("the upstream's own words come through, with the status",
+          d.startswith("403") and "BedrockException" in d, d[:80])
+    leak = urllib.error.HTTPError("http://x", 401, "no", {},
+                                  io.BytesIO(b'{"error":{"message":"bad key sk-abcdef123456 / '
+                                             b'Authorization: Bearer hunter2"}}'))
+    d2 = cc_web._llm_err_detail(leak)
+    check("...but nothing key-shaped survives",
+          "sk-abcdef123456" not in d2 and "hunter2" not in d2 and "<redacted>" in d2, d2[:90])
+    check("...and it is bounded", len(cc_web._llm_err_detail(
+        urllib.error.HTTPError("http://x", 500, "e", {}, io.BytesIO(b"x" * 5000)))) <= 310)
+    _src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                             "cc_web.py"), encoding="utf-8").read()
+    check("every caller gets it logged, not just this one",
+          'log.warning("LLM POST %s model=%s \u2192 %s"' in _src)
+    check("...the path only, never the query (a key can live there)",
+          "urllib.parse.urlsplit(url).path" in _src)
+    check("...and grammar hands the reason to the browser",
+          '"detail": getattr(e, "_cc_detail", "")' in _src)
+    _idx = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                             "static", "index.html"), encoding="utf-8").read()
+    check("...which shows it instead of just the exception name",
+          'res.detail ? ": " + res.detail' in _idx)
+
     print(("\nFAILED: " + ", ".join(_fails)) if _fails else "\nall pass")
     return 1 if _fails else 0
 

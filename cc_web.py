@@ -652,6 +652,256 @@ def find_jsonl_for_session(session_id: str) -> Optional[Path]:
     return None
 
 
+# ---------------------------------------------------------------------------
+# Session chains: claude FORKS a session when the context runs out
+# ---------------------------------------------------------------------------
+# Measured on mac-pro (2026-10-16), after "为啥忽然丢消息了 / 其实已经 idle 了,但一直不
+# 显示": a 240MB transcript ended with
+#
+#   {"type":"continued-in","sessionId":"b001fb14…","continuedInSessionId":"50103d25…"}
+#
+# and everything after it went to 50103d25.jsonl, whose first real message is a
+# `isCompactSummary: true` user entry — "continued from a previous conversation that ran
+# out of context". It is not a rename: a NEW process came up 8s later
+# (`--session-id 50103d25… --fork-session --resume …`), claude's own word for it being
+# fork, and ~/.claude/sessions keeps BOTH pid→sid records, each with its own sid. So the
+# browser was pinned to a file that had stopped growing, with a tool_use whose result
+# landed in the next file — which is also why it read as permanently busy.
+#
+# The link only exists at the END of the parent, so it is cheap going forward (read the
+# tail of the file you are serving anyway) and needs an index going backward. Hence a
+# table on disk: it can only ever be missing the newest links, never a middle one.
+_CHAIN_PATH = _state_path("cc_web_session_chain.json")
+_chain: dict = {}            # sid -> {"next": sid, "prev": sid, "path": str}
+_chain_scanned: dict = {}    # jsonl path -> mtime at last tail read
+_chain_dirty = False
+_chain_lock = threading.Lock()
+
+
+def _chain_load() -> None:
+    global _chain, _chain_scanned
+    try:
+        d = json.loads(_CHAIN_PATH.read_text(encoding="utf-8"))
+        if isinstance(d, dict):
+            _chain = d.get("links") or {}
+            _chain_scanned = d.get("scanned") or {}
+    except (OSError, ValueError):
+        _chain, _chain_scanned = {}, {}
+
+
+def _chain_save() -> None:
+    global _chain_dirty
+    if not _chain_dirty:
+        return
+    try:
+        tmp = _CHAIN_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"links": _chain, "scanned": _chain_scanned}),
+                       encoding="utf-8")
+        tmp.replace(_CHAIN_PATH)
+        _chain_dirty = False
+    except OSError as e:
+        log.info("session-chain: cannot write %s: %s", _CHAIN_PATH, e)
+
+
+def _chain_note(parent: str, child: str, parent_path: Optional[Path] = None,
+                child_path: Optional[Path] = None) -> None:
+    """Record parent→child (and the reverse). Both directions, because forward is what
+    a live view needs and backward is what "load earlier" needs."""
+    global _chain_dirty
+    if not parent or not child or parent == child:
+        return
+    with _chain_lock:
+        a = _chain.setdefault(parent, {})
+        b = _chain.setdefault(child, {})
+        changed = a.get("next") != child or b.get("prev") != parent
+        a["next"] = child
+        b["prev"] = parent
+        if parent_path:
+            changed = changed or a.get("path") != str(parent_path)
+            a["path"] = str(parent_path)
+        if child_path:
+            changed = changed or b.get("path") != str(child_path)
+            b["path"] = str(child_path)
+        if changed:
+            _chain_dirty = True
+    if changed:
+        _chain_save()
+
+
+def _jsonl_tail_link(path: Path) -> str:
+    """The `continuedInSessionId` at the end of a transcript, or "".
+
+    Reads the last few KB only — the record is the last line of the file, and these
+    files reach hundreds of MB. The final line can be half-written while claude is
+    mid-append, so the LAST PARSEABLE line wins rather than the last line."""
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as fh:
+            fh.seek(max(0, size - 8192))
+            chunk = fh.read()
+    except OSError:
+        return ""
+    for raw in reversed(chunk.split(b"\n")):
+        raw = raw.strip()
+        if not raw or b"continued" not in raw:
+            continue
+        try:
+            e = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            continue                      # half-written tail → look one line further up
+        if e.get("type") == "continued-in":
+            return str(e.get("continuedInSessionId") or "")
+        break                             # a complete, non-continued last record = no link
+    return ""
+
+
+_CHAIN_RECHECK_SEC = 5.0
+_chain_checked_at: dict = {}
+
+
+def _chain_check_file(f: Path, force: bool = False) -> str:
+    """Tail-read ONE transcript and record any link it carries. Returns the child sid.
+
+    Gated twice so this can sit in a polling path: skip unless the file's mtime moved,
+    and at most once every few seconds per file (an active transcript's mtime moves
+    constantly, and the answer cannot change until it is forked)."""
+    global _chain_dirty
+    key = str(f)
+    now = _time.monotonic()
+    try:
+        mt = f.stat().st_mtime
+    except OSError:
+        return ""
+    if not force:
+        if abs(_chain_scanned.get(key, -1.0) - mt) < 0.001:
+            return (_chain.get(f.stem) or {}).get("next") or ""
+        if now - _chain_checked_at.get(key, 0.0) < _CHAIN_RECHECK_SEC:
+            return (_chain.get(f.stem) or {}).get("next") or ""
+    _chain_checked_at[key] = now
+    _chain_scanned[key] = mt
+    _chain_dirty = True
+    nxt = _jsonl_tail_link(f)
+    if nxt:
+        _chain_note(f.stem, nxt, parent_path=f, child_path=(f.parent / f"{nxt}.jsonl"))
+    return nxt
+
+
+def _chain_scan(only_dir: Optional[Path] = None, force: bool = False) -> int:
+    """Fill the table from the files themselves: one tail read per transcript, and only
+    for files whose mtime moved since the last scan. Run at startup and on demand (a
+    fork can happen while cc-web is not running, and then nobody was there to see the
+    link go by). Returns how many links were (re)discovered."""
+    global _chain_dirty
+    if IS_CODEX or not PROJECTS_ROOT.exists():
+        return 0
+    found = 0
+    dirs = [only_dir] if only_dir else [d for d in PROJECTS_ROOT.iterdir() if d.is_dir()]
+    for proj in dirs:
+        try:
+            files = list(proj.glob("*.jsonl"))
+        except OSError:
+            continue
+        for f in files:
+            if _chain_check_file(f, force=force):
+                found += 1
+    _chain_save()
+    return found
+
+
+def _chain_tail(sid: str) -> str:
+    """The live end of this conversation ACCORDING TO THE TABLE: follow `next` as far as
+    it goes. The tail owns everything live — the binding, input, the screen, resume —
+    because that is the sid claude is actually writing."""
+    seen = {sid}
+    cur = sid
+    while True:
+        nxt = (_chain.get(cur) or {}).get("next")
+        if not nxt or nxt in seen:
+            return cur
+        seen.add(nxt)
+        cur = nxt
+
+
+def _chain_live_tail(sid: str, max_hops: int = 12) -> str:
+    """…and the same thing from the FILES, which is what a live view has to use.
+
+    Not one hop: a browser left open on a session can sit through several forks — each
+    continuation runs out of context in its turn — and every intermediate file is as
+    dead as the first. One hop would just move the page onto the next corpse. Each step
+    is a tail read of a file that has stopped growing, so after the first pass the mtime
+    gate answers from the table and the walk costs nothing."""
+    cur = sid
+    seen = {sid}
+    for _ in range(max_hops):
+        p = _chain_path_for(cur)
+        if p is None:
+            return cur
+        nxt = _chain_check_file(p)
+        if not nxt or nxt in seen:
+            return cur
+        seen.add(nxt)
+        cur = nxt
+    return cur
+
+
+def _chain_prev(sid: str, scan_if_missing: bool = True) -> str:
+    """The sid this one was forked FROM, or "". Only the parent knows about the link, so
+    a session opened fresh at the child has nothing to go on until the table is filled —
+    which is what the on-demand scan is for (load-earlier reaching the head of a file is
+    a click, and a tail read per file in one project dir is cheap)."""
+    prev = (_chain.get(sid) or {}).get("prev")
+    if prev or not scan_if_missing:
+        return prev or ""
+    p = find_jsonl_for_session(sid)
+    if p is not None:
+        _chain_scan(only_dir=p.parent)
+    return (_chain.get(sid) or {}).get("prev") or ""
+
+
+def _chain_path_for(sid: str) -> Optional[Path]:
+    """Where a sid's transcript lives, from the table if we have it (so walking back a
+    chain does not re-scan every project directory)."""
+    p = (_chain.get(sid) or {}).get("path")
+    if p:
+        q = Path(p)
+        if q.exists():
+            return q
+    return find_jsonl_for_session(sid)
+
+
+def _live_sid(sid: str) -> str:
+    """The id a live pane is actually WRITING, given the id its pid record names.
+
+    After a fork the pane runs two claude processes — the original, whose
+    ~/.claude/sessions/<pid>.json still names the old id, and the continuation. The
+    bridge reports one pid per pane and it is usually the parent, so every list, every
+    attach and every tab row resolved to a session whose file had stopped growing: the
+    tab bar still said b001fb14 while 50103d25 was the live one, and attaching to the
+    live id came back "not running" because nothing in the pane admitted to it."""
+    if IS_CODEX or not sid:
+        return sid
+    return _chain_live_tail(sid)
+
+
+def _ref_continuing_into(refs, sid: str):
+    """The live pane whose session CONTINUES into `sid`, as (ref, its_sid).
+
+    After a context-exhaustion fork the pane runs two claude processes — the original and
+    the continuation — and the bridge reports one pid per pane, usually the parent. Its
+    ~/.claude/sessions record therefore names an ANCESTOR of the id being looked for, so
+    matching pids finds nothing and the LIVE session cannot be bound at all: /api/attach
+    answered "not_running" and /api/state answered 409 for a conversation that was
+    running in front of you. Both ends of a chain are the same conversation in the same
+    pane, which is what makes this a match rather than a guess."""
+    if IS_CODEX or not sid:
+        return None, ""
+    for r in refs or []:
+        r_sid = (_claude_session_meta(getattr(r, "pid", 0)) or {}).get("sessionId") or ""
+        if r_sid and r_sid != sid and _chain_live_tail(r_sid) == sid:
+            return r, r_sid
+    return None, ""
+
+
 def _claude_session_meta(pid: int) -> Optional[dict]:
     """claude's own record for `pid` (~/.claude/sessions/<pid>.json), or None.
     Authoritative pid → sessionId. Caller must treat None as 'fall back to the
@@ -975,13 +1225,52 @@ def _longest_common_substring_len(a: str, b: str) -> int:
     return best
 
 
+_LLM_KEYISH = re.compile(r"(sk-[A-Za-z0-9_\-]{6,}|Bearer\s+\S+|api[-_]?key[\"'=:\s]+\S+)", re.I)
+
+
+def _llm_err_detail(e) -> str:
+    """The upstream's own words about WHY the call failed, with anything key-shaped
+    removed — for the log and for the caller.
+
+    Before this, every failure arrived as the exception type and nothing else
+    ("⚠ LLM call failed (HTTPError)"), which is indistinguishable between a wrong model
+    name, an expired upstream token and a proxy that is not running. Finding out meant
+    re-issuing the request by hand with the conf's key. The one case this protects —
+    "the message can carry the endpoint/key" — is handled by stripping, not by silence."""
+    code = getattr(e, "code", None)
+    msg = ""
+    try:
+        raw = e.read().decode("utf-8", "replace")
+        try:
+            j = json.loads(raw)
+            err = j.get("error") if isinstance(j, dict) else None
+            msg = (err or {}).get("message") if isinstance(err, dict) else (err or "")
+            msg = str(msg or raw)
+        except ValueError:
+            msg = raw
+    except Exception:
+        msg = str(getattr(e, "reason", "") or "")
+    msg = _LLM_KEYISH.sub("<redacted>", " ".join(msg.split()))[:300]
+    return f"{code} {msg}".strip() if code else msg
+
+
 def _llm_http_post(url: str, headers: dict, body: dict, timeout: float) -> str:
     req = urllib.request.Request(
         url, data=json.dumps(body).encode("utf-8"),
         headers=headers, method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        # Logged HERE so every caller gets it (grammar, polish, summaries, whip) and the
+        # model name comes along — "model X is not available" is the other half of the
+        # answer. The URL's host/path only: a query string can carry a key.
+        detail = _llm_err_detail(e)
+        log.warning("LLM POST %s model=%s → %s", urllib.parse.urlsplit(url).path or url,
+                    body.get("model"), detail)
+        e._cc_detail = detail           # …and handed to the caller, which shows the user
+        raise
 
 
 # Result cache for llm_pick_candidate. Same JSONL state + same candidate
@@ -1900,7 +2189,14 @@ def verify_binding(b: Binding) -> bool:
     # Only reject on a POSITIVE contradiction; if the store has no entry for
     # this pid we keep the binding (store-unavailable fallback).
     meta = _claude_session_meta(b.pid)
-    if meta and meta.get("sessionId") and meta["sessionId"] != b.claude_session_id:
+    sid = (meta or {}).get("sessionId")
+    # …with one exception, and it is not a special case so much as the same fact seen
+    # twice: when a session runs out of context claude FORKS it, and the pane then holds
+    # two claude processes — the original (whose store record still names the OLD id) and
+    # the continuation. Binding to the id claude is actually writing is correct, so a
+    # store record naming an ANCESTOR of it is not a contradiction. Only an unrelated
+    # session is.
+    if sid and sid != b.claude_session_id and _chain_tail(sid) != b.claude_session_id:
         return False
     return True
 
@@ -2749,7 +3045,12 @@ def _trim_brief(e: dict) -> Optional[dict]:
             if t == "text" and (p.get("text") or "").strip():
                 parts.append({"type": "text", "text": _strip_pasted(p["text"])})
             elif t == "thinking" and not has_text and (p.get("thinking") or "").strip():
-                parts.append({"type": "thinking", "thinking": p["thinking"]})
+                # As TEXT: in this turn it is not working-out, it is the answer, and the
+                # terminal prints it as an ordinary bullet. Converting here — rather than
+                # passing the kind through and teaching the browser about it — is what
+                # keeps this ONE rule in ONE place; the two-ended version of it shipped
+                # half-done (the server sent it, the page's own brief filter dropped it).
+                parts.append({"type": "text", "text": _strip_pasted(p["thinking"])})
             elif t == "tool_use":
                 tu = {"type": "tool_use", "id": p.get("id"),
                       "name": p.get("name"), "input": {}}
@@ -4660,6 +4961,16 @@ async def lifespan(app: FastAPI):
       # block every request for the duration.
       threading.Thread(target=lambda: _vocab_terms("预热 warmup"),
                        name="jieba-warm", daemon=True).start()
+      # Session chains (see _chain_note). The table is on disk and can only be missing
+      # the NEWEST links, so this is one tail read per transcript whose mtime moved —
+      # which after a restart is a handful. It matters because a fork can happen while
+      # cc-web is down, and then only the parent's file knows about it: open the CHILD
+      # first and there is nothing to walk back through.
+      _chain_load()
+      threading.Thread(target=lambda: log.info("session-chain: %d link(s) known, %d new",
+                                               sum(1 for v in _chain.values() if v.get("next")),
+                                               _chain_scan()),
+                       name="cc-web-chain", daemon=True).start()
       snap_task = (asyncio.create_task(_snapshot_autosave(SNAPSHOT_AUTO_MIN * 60.0))
                    if SNAPSHOT_AUTO_MIN > 0 else None)
       if snap_task:
@@ -5324,7 +5635,7 @@ async def get_sessions(card: str = "both", brief: int = 0):
         no_sid = []
         for t in await bridge.list_claude_tabs():
             meta = _claude_session_meta(t.pid)
-            sid = (meta or {}).get("sessionId") or (t.claude_session_id or "")
+            sid = _live_sid((meta or {}).get("sessionId") or (t.claude_session_id or ""))
             if not sid:
                 # The other silent drop: a live claude tab whose session id we can't
                 # resolve is left out of the list entirely. Say so.
@@ -5416,7 +5727,7 @@ async def get_tabs():
         # connection, so a prior connect+refresh is wasted (~100-200ms/click).
         for t in await bridge.list_claude_tabs():
             meta = _claude_session_meta(t.pid)
-            sid = (meta or {}).get("sessionId") or (t.claude_session_id or "")
+            sid = _live_sid((meta or {}).get("sessionId") or (t.claude_session_id or ""))
             if not sid:
                 continue
             title, _ = _summary_of(sid)
@@ -5896,6 +6207,19 @@ async def post_attach(payload: AttachPayload):
                 bindings.insert(b)
                 return {"result": "bound", "binding": _serialize_binding(b),
                         "auto_bind_reason": "claude_session_store"}
+    # …and the same store, read one link along the chain: the pane that reports this
+    # session's ANCESTOR is running this session (see _ref_continuing_into). Without
+    # this, attaching to a forked session answered "not_running" and the only thing on
+    # offer was a resume — a second tab on a conversation already in front of you.
+    fork_ref, fork_sid = _ref_continuing_into(refs, sid)
+    if fork_ref is not None:
+        b = _build_binding(sid, fork_ref, jsonl)
+        if b:
+            bindings.insert(b)
+            log.info("attach: pane pid=%d reports %s, which continues into %s",
+                     fork_ref.pid, fork_sid[:8], sid[:8])
+            return {"result": "bound", "binding": _serialize_binding(b),
+                    "auto_bind_reason": "claude_session_store_forked"}
 
     # Restrict to candidates whose cwd is one the session has used. Match
     # against ALL cwds seen in the JSONL (not just the latest) because a
@@ -5976,7 +6300,8 @@ async def post_attach(payload: AttachPayload):
                 bindings.insert(b)
                 return {
                     "result": "bound",
-                    "binding": _serialize_binding(b),
+                    "binding": (_serialize_binding(b) if b is not None else None),
+        "readonly": (True if b is None else None),
                     "auto_bind_reason": "marker_screen_match",
                 }
 
@@ -6033,7 +6358,8 @@ async def post_attach(payload: AttachPayload):
             bindings.insert(b)
             return {
                 "result": "bound",
-                "binding": _serialize_binding(b),
+                "binding": (_serialize_binding(b) if b is not None else None),
+        "readonly": (True if b is None else None),
                 "score": chosen["score"],
                 "llm_pick": llm_pick,
                 "llm_matches": llm_matches,
@@ -6411,6 +6737,11 @@ async def _try_autobind(sid: str):
     if ref is None:                       # fall back to --resume argv ground truth
         ref = next((r for r in refs if getattr(r, "claude_session_id", "") == sid), None)
     if ref is None:
+        ref, r_sid = _ref_continuing_into(refs, sid)
+        if ref is not None:
+            log.info("auto-bind: pane pid=%d reports %s, which continues into %s",
+                     ref.pid, r_sid[:8], sid[:8])
+    if ref is None:
         # Last resort: ask the bridge to resolve the id itself. A session that had not
         # started yet is listed under a synthetic id, and the moment it writes its
         # first record the real id takes over — leaving whoever holds the old one (an
@@ -6464,31 +6795,57 @@ async def get_state(
     skip_peer: bool = False,
     mode: str = "brief",
     epoch: Optional[str] = None,
+    # READ a session instead of attaching to it. Everything this endpoint does that
+    # needs a terminal — the status line, a pending confirmation, the binding itself —
+    # is skipped, and only the transcript is read off disk. Two things need that:
+    # a session whose conversation was FORKED (its ancestor has no pane of its own, so
+    # "load earlier" across the seam could not be served at all), and the much older
+    # gap of a session that simply is not running — until now the only way to read one
+    # of those was to RESUME it, i.e. open a terminal tab to look at history.
+    readonly: bool = False,
 ):
     """Read state for a specific bound session. Picker is via /api/sessions."""
     if not claude_session_id:
         raise HTTPException(status_code=400, detail="claude_session_id required")
-    b = bindings.get_by_session(claude_session_id)
-    if b is None:
-        b = await _try_autobind(claude_session_id)   # alive-but-unbound → ground truth
-    if b is None:
-        raise HTTPException(status_code=409, detail="session not bound")
-    if not verify_binding(b):
-        bindings.remove_session(claude_session_id)
-        raise HTTPException(status_code=410, detail="tab/pid is gone")
+    b = None
+    if readonly:
+        jsonl_ro = _chain_path_for(claude_session_id)
+        if jsonl_ro is None:
+            raise HTTPException(status_code=404, detail="no transcript for that session id")
+    else:
+        b = bindings.get_by_session(claude_session_id)
+        if b is None:
+            b = await _try_autobind(claude_session_id)   # alive-but-unbound → ground truth
+        if b is None:
+            raise HTTPException(status_code=409, detail="session not bound")
+        if not verify_binding(b):
+            bindings.remove_session(claude_session_id)
+            raise HTTPException(status_code=410, detail="tab/pid is gone")
 
     # Self-heal: if the bound JSONL path doesn't exist (e.g. it was bound to an
     # expected path before claude wrote the file, or an encoding guess was off),
     # re-resolve the real one by session id and update the binding.
-    if b.jsonl_path is None or not b.jsonl_path.exists():
+    if b is not None and (b.jsonl_path is None or not b.jsonl_path.exists()):
         real = find_jsonl_for_session(claude_session_id)
         if real is not None and real != b.jsonl_path:
             b.jsonl_path = real
             bindings._persist()
 
-    raw_entries = jsonl_cache.entries(b.jsonl_path)
+    jsonl_path = jsonl_ro if b is None else b.jsonl_path
+    raw_entries = jsonl_cache.entries(jsonl_path)
     all_entries = _prune_rewound(raw_entries)                 # hide rewound (undone) branches
-    cur_epoch = f"{_BOOT_TOKEN}.{jsonl_cache.generation(b.jsonl_path)}"
+    cur_epoch = f"{_BOOT_TOKEN}.{jsonl_cache.generation(jsonl_path)}"
+    # Did this conversation get forked out from under us? The parent's file ends with a
+    # `continued-in` record and then never grows again, so a browser pinned to it goes
+    # quiet while the terminal carries on — which is exactly how this was reported. The
+    # check is a tail read, gated on mtime and rate-limited (see _chain_check_file), and
+    # the answer travels to the client so it can follow without waiting for a reload.
+    # The LAST sid in the chain, not the next one: several forks can have gone by.
+    continued_in = ""
+    if not IS_CODEX:
+        tail_sid = _chain_live_tail(claude_session_id)
+        if tail_sid and tail_sid != claude_session_id:
+            continued_in = tail_sid
 
     gap_before_idx: Optional[int] = None
     resync = False
@@ -6541,9 +6898,9 @@ async def get_state(
             older = _drop_peer_rounds(older)
         guard = 0
         while (sum(1 for e in older if _is_user_msg(e)) < want
-               and jsonl_cache.has_earlier(b.jsonl_path) and guard < 100):
-            jsonl_cache.earlier(b.jsonl_path)
-            all_entries = _prune_rewound(jsonl_cache.entries(b.jsonl_path))
+               and jsonl_cache.has_earlier(jsonl_path) and guard < 100):
+            jsonl_cache.earlier(jsonl_path)
+            all_entries = _prune_rewound(jsonl_cache.entries(jsonl_path))
             older = [e for e in all_entries if e.get("_idx", 0) < before_idx]
             if skip_peer:
                 older = _drop_peer_rounds(older)
@@ -6560,9 +6917,9 @@ async def get_state(
         # from disk until it does, the way load-earlier does.
         guard = 0
         while (all_entries and all_entries[0].get("_idx", 0) > round_at
-               and jsonl_cache.has_earlier(b.jsonl_path) and guard < 200):
-            jsonl_cache.earlier(b.jsonl_path)
-            all_entries = _prune_rewound(jsonl_cache.entries(b.jsonl_path))
+               and jsonl_cache.has_earlier(jsonl_path) and guard < 200):
+            jsonl_cache.earlier(jsonl_path)
+            all_entries = _prune_rewound(jsonl_cache.entries(jsonl_path))
             guard += 1
         out, started = [], False
         for e in all_entries:
@@ -6588,7 +6945,15 @@ async def get_state(
 
     # Is there earlier history on disk before the loaded window? (Not
     # "_idx > 1" anymore — the window is numbered from a big base.)
-    has_more = jsonl_cache.has_earlier(b.jsonl_path)
+    has_more = jsonl_cache.has_earlier(jsonl_path)
+    # …or earlier history inside the window that this answer did not include. A short
+    # transcript is read whole, so there is nothing "earlier on disk" — but a first load
+    # serves only the last N rounds, and the ones above them were then unreachable: the
+    # button that fetches them is hidden by this very flag. Only on a snapshot (first
+    # load / resync); on a delta the client already holds everything above the delta.
+    if (since_idx is None and sliced and all_entries
+            and (sliced[0].get("_idx") or 0) > (all_entries[0].get("_idx") or 0)):
+        has_more = True
 
     # Only read the screen (an iTerm RPC) when the idle-gate is open — while
     # claude is actively working we skip it every poll. strip_input=False: the
@@ -6601,8 +6966,10 @@ async def get_state(
     # EVERY poll (it shows "N shell(s) / N monitor(s)" while working too). When
     # busy we read only a small tail (just need the last line), so it's cheap.
     pending_confirm = None
-    gate = _pending_confirm_gate_open(b)
+    gate = (b is not None) and _pending_confirm_gate_open(b)
     try:
+        if b is None:
+            raise RuntimeError("readonly: no pane to read")   # → screen=None, below
         screen = await bridge.get_screen_for(
             # 6 lines is enough to spot claude's status bar. codex pads the bottom of
             # its pane with blank lines and puts "• Working (… esc to interrupt)" above
@@ -6652,7 +7019,8 @@ async def get_state(
         # re-resolved to the real thread id. post_input registers under the binding's
         # id, so reading under the request's id silently found nothing and no echo
         # ever appeared — the two halves have to agree on one key.
-        pend, withdraw = _codex_pending_sync(b.claude_session_id, all_entries, tip)
+        pend, withdraw = _codex_pending_sync(b.claude_session_id if b else claude_session_id,
+                                             all_entries, tip)
         if withdraw:
             removed_idxs = (removed_idxs or []) + withdraw
         for item in pend:
@@ -6664,13 +7032,18 @@ async def get_state(
         if pend:
             codex_busy = True
     resp = {
-        "binding": _serialize_binding(b),
+        "binding": (_serialize_binding(b) if b is not None else None),
+        "readonly": (True if b is None else None),
         "transcript": transcript,               # queued msgs are rendered INLINE here now
         "status_line": status_line,             # bottom status bar (changed-only)
         "since_idx": new_since_idx,
         "has_more_history": has_more,
         "gap_before_idx": gap_before_idx,
         "claude_idle": (False if codex_busy else _is_claude_idle(all_entries)),
+        # Set only when THIS session has been forked away: the live conversation is now
+        # `continued_in`, and this file will never grow again. The client re-attaches to
+        # it (same tab, same claude — only the id moved).
+        "continued_in": continued_in or None,
         "pending_confirm": pending_confirm,
         "epoch": cur_epoch,
         "resync": resync,
@@ -7420,7 +7793,7 @@ async def get_watch_list():
     try:
         for t in await bridge.list_claude_tabs():
             meta = _claude_session_meta(t.pid)
-            sid = (meta or {}).get("sessionId") or (t.claude_session_id or "")
+            sid = _live_sid((meta or {}).get("sessionId") or (t.claude_session_id or ""))
             if not sid:
                 continue
             live_tabs.append({"sid": sid, "name": t.name, "pid": t.pid,
@@ -8265,6 +8638,45 @@ async def post_live(payload: LivePayload):
     return out
 
 
+@app.get("/api/session-chain", dependencies=[Depends(require_token)])
+def get_session_chain(sid: str):
+    """Where this conversation actually lives now.
+
+    A session that runs out of context is FORKED: the old transcript ends with a
+    `continued-in` record and a new sid takes over (see _chain_note). Anything holding an
+    id from before that — a bookmark, a peer that wrote it down an hour ago — is holding
+    a file nobody writes to any more. This resolves any id in the chain to its live tail,
+    so callers do not each re-implement the walk.
+
+    `tail` is what every live action should use (send, read, screen). `chain` is the
+    whole line oldest→newest, `prev` the one before this id. Unknown id → it is its own
+    tail, which keeps callers simple: they can always just use `tail`."""
+    sid = (sid or "").strip()
+    if not sid:
+        raise HTTPException(status_code=400, detail="sid required")
+    asked = sid
+    # A PREFIX is accepted, because the id most likely to be stale is a short one
+    # somebody wrote down — the ask-peer skill passes eight hex characters. Only when it
+    # is unambiguous, and only against ids this host has actually seen.
+    if not IS_CODEX and len(sid) < 36:
+        hits = [k for k in _chain if k.startswith(sid)]
+        if len(hits) == 1:
+            sid = hits[0]
+    tail = sid if IS_CODEX else _chain_live_tail(sid)
+    chain = [tail]
+    if not IS_CODEX:
+        cur = tail
+        for _ in range(12):                      # oldest-first, bounded like the forward walk
+            prev = _chain_prev(cur, scan_if_missing=(cur == sid))
+            if not prev or prev in chain:
+                break
+            chain.insert(0, prev)
+            cur = prev
+    return {"sid": sid, "asked": asked, "tail": tail, "forked": tail != sid,
+            "prev": ("" if IS_CODEX else _chain_prev(sid, scan_if_missing=False)),
+            "chain": chain}
+
+
 @app.get("/api/input-state", dependencies=[Depends(require_token)])
 async def get_input_state(claude_session_id: str):
     """Is the human mid-typing in claude's input box? Used by the ask-peer skill
@@ -8442,7 +8854,7 @@ async def get_iterm_tabs():
         # is why one tab in the >_ list showed no sid at all.
         sid = bound_by_iterm.get(it) or sid_by_iterm.get(it)
         if not sid and t.get("pid"):
-            sid = (_claude_session_meta(t["pid"]) or {}).get("sessionId") or ""
+            sid = _live_sid((_claude_session_meta(t["pid"]) or {}).get("sessionId") or "")
         if sid:
             t["sid"] = sid            # claude session id (bound OR live tab) → shown after the wN/tM label
             title, _ = _summary_of(sid)
@@ -8644,7 +9056,7 @@ def view_page():
 
 
 @app.api_route("/api/fs/file", methods=["GET", "HEAD"])
-def fs_file(request: Request, path: str, token: str = "", raw: str = "",
+def fs_file(request: Request, path: str, token: str = "", raw: str = "", download: str = "",
             authorization: Optional[str] = Header(default=None),
             sec_fetch_dest: Optional[str] = Header(default=None, alias="sec-fetch-dest")):
     """Serve a local file inline (browser guesses how to render via the
@@ -8691,7 +9103,7 @@ def fs_file(request: Request, path: str, token: str = "", raw: str = "",
     #   * HEAD                                     → the "does this exist" probe
     #   * &raw=1                                   → "no, really, give me the file"
     if (request.method == "GET" and (sec_fetch_dest or "") == "document" and not raw
-            and p.suffix.lower() in _FS_VIEW_EXT):
+            and not download and p.suffix.lower() in _FS_VIEW_EXT):
         try:
             small = p.stat().st_size <= 2 * 1024 * 1024
         except OSError:
@@ -8705,6 +9117,12 @@ def fs_file(request: Request, path: str, token: str = "", raw: str = "",
             tok = ("&token=" + urllib.parse.quote(token)) if token else ""
             return RedirectResponse(url="/view?path=" + urllib.parse.quote(str(p)) + tok,
                                     status_code=302)
+    if download:
+        # Save it, under the name it already has. `filename=` is what sets
+        # Content-Disposition: attachment — without it the browser renders the file
+        # inline and "save as" offers the URL's last path segment, which for this
+        # endpoint is `file`.
+        return FileResponse(p, filename=p.name, headers={"Cache-Control": "no-store"})
     return FileResponse(p, headers={"Cache-Control": "no-store"})
 
 
@@ -9064,9 +9482,12 @@ async def post_grammar(payload: GrammarPayload):
         data = json.loads(await asyncio.to_thread(_llm_http_post, url, headers, body, 30.0))
         out = (data["choices"][0]["message"]["content"] or "").strip()
     except Exception as e:
-        # Best-effort: don't fail the request, but don't pretend the text passed.
-        # Only the exception TYPE — the message can carry the endpoint/key.
-        return {"status": "error", "error": type(e).__name__, "correction": ""}
+        # Best-effort: don't fail the request, but don't pretend the text passed. The
+        # upstream's reason comes along (key-shaped text stripped, see _llm_err_detail):
+        # "HTTPError" alone cannot tell a wrong model from an expired token, and this is
+        # the only place the user ever sees that the aid is not working.
+        return {"status": "error", "error": type(e).__name__, "correction": "",
+                "detail": getattr(e, "_cc_detail", "") or str(getattr(e, "reason", ""))[:200]}
     if manual_cjk:
         # translate-only: the whole output is the English translation (native).
         return {"status": "ok", "correction": "", "native": out}
@@ -9871,7 +10292,7 @@ async def _live_tab_entries() -> list[dict]:
     out: list[dict] = []
     for t in await bridge.list_claude_tabs():
         meta = _claude_session_meta(t.pid)
-        sid = (meta or {}).get("sessionId") or (t.claude_session_id or "")
+        sid = _live_sid((meta or {}).get("sessionId") or (t.claude_session_id or ""))
         if not sid:
             continue
         # Store the CLEAN name. iTerm's tab title carries live decorations — a leading
@@ -10427,7 +10848,7 @@ async def post_new_session(payload: NewSessionPayload):
         sid = (getattr(match, "claude_session_id", "") or "").strip()
         if not sid:
             meta = _claude_session_meta(match.pid)
-            sid = ((meta or {}).get("sessionId") or "").strip()
+            sid = _live_sid(((meta or {}).get("sessionId") or "").strip())
         if sid:
             # An agent creates its transcript on the FIRST message, so a brand-new tab
             # has none. Binding does not need it. For claude the path is predictable

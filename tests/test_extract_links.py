@@ -85,10 +85,44 @@ process.exit(_fails.length ? 1 : 0);
 """
 
 
+def _close_keys():
+    """x / q / Esc close the links popup — the same two letters the screen window and
+    the tail box already answer to, so "a popup is open, press x" is one rule and not
+    three. Checked in source because it is a branch of the global key handler: a click
+    test would pass while the keyboard path stayed broken."""
+    src = open(INDEX, encoding="utf-8").read()
+    h = src[src.index("const linksOpen = linksModal.classList.contains"):]
+    h = h[:h.index('case "r": case "R":')]
+    ok = []
+    ok.append(("x / q close it", h.count('if (linksOpen) { e.preventDefault(); '
+                                         'linksModal.classList.remove("show"); }') == 2))
+    ok.append(("...and so does Esc", 'case "Escape":' in h))
+    # It is the topmost thing on screen, so inside EACH branch it is checked before the
+    # windows underneath — Esc in the screen window sends a real ESC to the terminal, and
+    # that must not happen while a popup is sitting on top of it.
+    esc = h[h.index('case "Escape":'):h.index('case "x": case "X":')]
+    xq = h[h.index('case "x": case "X":'):]
+    ok.append(("...and it wins over the windows underneath",
+               esc.index("linksOpen") < esc.index("screenOpen")
+               and xq.index("linksOpen") < xq.index("tailOpen")))
+    # Typing in a box is not a command: _isEditable guards the whole handler above.
+    ok.append(("...while a digit no longer jumps tabs behind it",
+               "!screenOpen && !linksOpen && /^[1-9]$/" in src))
+    for name, cond in ok:
+        print(("  ok  " if cond else "  FAIL") + "  " + name)
+        if not cond:
+            _fails.append(name)
+
+
+_fails = []
+
+
 def main():
+    print("=== closing the popup from the keyboard ===")
+    _close_keys()
     node = shutil.which("node")
     if not node:
-        print("SKIP: needs node"); return 0
+        print("SKIP (behaviour): needs node"); return 1 if _fails else 0
     src = open(INDEX, encoding="utf-8").read()
     # extractLinks shares its path pattern with the ↗ badge in a message, so the
     # constants come along — one reading of "what is a path", not two.
@@ -107,7 +141,7 @@ def main():
         print(r.stdout.rstrip())
         if r.returncode and r.stderr:
             print(r.stderr[:1200])
-        return r.returncode
+        return 1 if (r.returncode or _fails) else 0
     finally:
         os.unlink(path)
 
