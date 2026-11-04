@@ -711,7 +711,13 @@ def main():
                    below: b.top >= sr.bottom - 1 && b.top - sr.bottom <= 12,
                    onScreen: b.left >= 0 && b.top >= 0 && b.right <= window.innerWidth,
                    parent: bar.parentElement.tagName,
-                   labels: [...bar.querySelectorAll('button')].map(x => x.textContent.trim()) };
+                   labels: [...bar.querySelectorAll('button')].map(x => x.textContent.trim()),
+                   // What is actually OFFERED: 可读 is in the markup always and shown
+                   // only over a selection that contains a formula.
+                   readableShown: (() => {
+                     const w = document.getElementById('sel-readable-wrap');
+                     return !!(w && w.style.display !== 'none');
+                   })() };
         """)
         # The invariant is "next to the selection and not covering it", not "above it":
         # a selection near the top of the viewport has no room above, and the code drops
@@ -874,6 +880,9 @@ def main():
               placed["parent"] == "BODY", placed["parent"])
         # 引用 and 解释 both dress the text up; 追加 is the same destination with none of
         # it; 复制 goes elsewhere entirely and stays last, where the thumb expects it.
+        # A `readable` CHECKBOX rides alongside, hidden unless the selection carries a
+        # rendered formula (it converts LaTeX to Unicode, so over prose there is nothing
+        # for it to do). This selection is prose, so only the four buttons are here.
         check("...with the four actions", placed["labels"] == ["引用", "解释", "追加", "复制"],
               str(placed["labels"]))
         quoted = drv.js("""

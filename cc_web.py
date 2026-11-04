@@ -1225,7 +1225,11 @@ def _longest_common_substring_len(a: str, b: str) -> int:
     return best
 
 
-_LLM_KEYISH = re.compile(r"(sk-[A-Za-z0-9_\-]{6,}|Bearer\s+\S+|api[-_]?key[\"'=:\s]+\S+)", re.I)
+# {3,} not {6,}: an upstream that masks its own key still echoes the PREFIX
+# ("Incorrect API key provided: sk-proj-****…"), and `sk-proj-` alone was short enough
+# to slip through. The prefix is not a secret, but a rule that only redacts the keys
+# that were going to be fine anyway is not worth having.
+_LLM_KEYISH = re.compile(r"(sk-[A-Za-z0-9_\-]{3,}|Bearer\s+\S+|api[-_]?key[\"'=:\s]+\S+)", re.I)
 
 
 def _llm_err_detail(e) -> str:
@@ -9117,13 +9121,28 @@ def fs_file(request: Request, path: str, token: str = "", raw: str = "", downloa
             tok = ("&token=" + urllib.parse.quote(token)) if token else ""
             return RedirectResponse(url="/view?path=" + urllib.parse.quote(str(p)) + tok,
                                     status_code=302)
+    # An extension-less file that IS text should say so. mimetypes cannot guess
+    # `hostname`, `Makefile`, `LICENSE` or a dotfile, so FileResponse labelled them
+    # application/octet-stream — which makes a browser download them and made the
+    # reading page bounce them straight back out ("not a document"). The sniff that
+    # already decides whether such a file is previewable answers this too.
+    text_type = ""
+    if (not p.suffix) or _fs_kind(p.name) == "other":
+        try:
+            if _looks_text(p, p.stat().st_size):
+                text_type = "text/plain; charset=utf-8"
+        except OSError:
+            pass
+
     if download:
         # Save it, under the name it already has. `filename=` is what sets
         # Content-Disposition: attachment — without it the browser renders the file
         # inline and "save as" offers the URL's last path segment, which for this
         # endpoint is `file`.
-        return FileResponse(p, filename=p.name, headers={"Cache-Control": "no-store"})
-    return FileResponse(p, headers={"Cache-Control": "no-store"})
+        return FileResponse(p, filename=p.name, headers={"Cache-Control": "no-store"},
+                            **({"media_type": text_type} if text_type else {}))
+    return FileResponse(p, headers={"Cache-Control": "no-store"},
+                        **({"media_type": text_type} if text_type else {}))
 
 
 _FS_PREVIEW_BYTES = 64 * 1024       # default head/tail window for text preview

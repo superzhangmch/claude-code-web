@@ -1611,6 +1611,13 @@ mark.find-mark.at { background: var(--accent); color: var(--bg); }
   backdrop-filter: blur(4px);
   padding: 2px;
 }
+/* The readable checkbox rides in the bar with the buttons — same height, same ink. */
+.sel-bar .sel-chk {
+  display: inline-flex; align-items: center; gap: 4px; padding: 0 9px;
+  font-size: 12px; color: var(--text); cursor: pointer; white-space: nowrap;
+  user-select: none; -webkit-user-select: none;
+}
+.sel-bar .sel-chk input { margin: 0; cursor: pointer; }
 .sel-bar button {
   background: transparent; border: none; color: var(--text);
   /* 15px: this is a tap target on a phone, sitting under a thumb and next to the OS's
@@ -3452,7 +3459,15 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
          you are about to type INTO your own sentence, where a quote block would be in
          the way. Named 追加 because that is the whole difference from 引用. -->
     <button id="sel-append" title="原样追加到输入框(不加引号,也不接提示语)">追加</button>
-    <button id="sel-copy" title="复制选中的文字">复制</button>
+    <button id="sel-copy" title="复制选中的文字(公式保持原始 LaTeX,可以贴回去给模型)">复制</button>
+    <!-- Shown only when the selection really contains a formula, and it governs all
+         four actions above. UNCHECKED by default, i.e. raw LaTeX: three of those four
+         (引用/解释/追加) put the text in the composer, which means back to the model,
+         and LaTeX is what round-trips there — readable Unicode does not parse back.
+         The choice is remembered, so "I always paste into documents" costs one tick. -->
+    <label id="sel-readable-wrap" class="sel-chk" style="display:none"
+           title="把公式转成可读的 Unicode(∑ ∇ 𝔼 …)。不勾 = 原样 LaTeX,能贴回去给模型">
+      <input type="checkbox" id="sel-readable-chk"> readable</label>
   </div>
 
   <!-- attach loading overlay -->
@@ -4806,7 +4821,7 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   // usable: quoting an equation pasted something like "q(y)q(y)q(y)" into the composer.
   // The spans still carry their source in data-tex (see static/md-math.js), so the
   // range is walked instead of stringified.
-  function rangeToText(range) {
+  function rangeToText(range, conv) {
     const mathOf = (node) => {
       const el = node && (node.nodeType === 1 ? node : node.parentElement);
       return el && el.closest ? el.closest("span.cc-math") : null;
@@ -4820,10 +4835,18 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     const frag = r.cloneContents();
     const wrap = document.createElement("div");
     wrap.appendChild(frag);
+    // `conv` turns a formula into something else (readable Unicode). Only the FORMULA
+    // is passed through it — prose never touches the converter, so it cannot mangle a
+    // sentence, a price or a path. Throwing is how a caller learns it failed: a
+    // readable copy that silently falls back to raw LaTeX looks exactly like a
+    // successful one (llm-chat shipped that, then removed it).
     wrap.querySelectorAll("span.cc-math").forEach((el) => {
       const tex = el.getAttribute("data-tex") || "";
-      const d = el.getAttribute("data-display") === "1" ? "$$" : "$";
-      el.replaceWith(document.createTextNode(tex ? d + tex + d : ""));
+      const display = el.getAttribute("data-display") === "1";
+      if (!tex) { el.replaceWith(document.createTextNode("")); return; }
+      if (conv) { el.replaceWith(document.createTextNode(conv(tex, display))); return; }
+      const d = display ? "$$" : "$";
+      el.replaceWith(document.createTextNode(d + tex + d));
     });
     return wrap.textContent;
   }
@@ -4877,10 +4900,49 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     e.preventDefault();
   });
 
+  // LaTeX → readable Unicode. Vendored, not a CDN: this is a copy button, and a copy
+  // button that needs the network is one that fails exactly when you are on a train.
+  // Lazily loaded all the same — 62KB nobody who never selects a formula should pay —
+  // and WARMED when the bar appears over math, because Safari revokes the clipboard
+  // permission if the write happens after an intervening network await.
+  const L2R_SRC = "/static/vendor/latex2readable.js";
+  let _l2rP = null;
+  function loadL2R() {
+    if (_l2rP) return _l2rP;
+    _l2rP = new Promise((res, rej) => {
+      const sc = document.createElement("script");
+      sc.src = L2R_SRC;
+      sc.onload = () => (typeof window.latex2readable === "function")
+        ? res(window.latex2readable)
+        : rej(new Error("loaded, but window.latex2readable is not defined"));
+      sc.onerror = () => rej(new Error("could not load " + L2R_SRC));
+      document.head.appendChild(sc);
+    });
+    _l2rP.catch(() => { _l2rP = null; });   // a failure must not be cached for ever
+    return _l2rP;
+  }
+  const selHasMath = () => {
+    const sel = window.getSelection && window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
+    const r = sel.getRangeAt(0);
+    const host = r.commonAncestorContainer;
+    const el = host && (host.nodeType === 1 ? host : host.parentElement);
+    if (!el || !el.closest) return false;
+    return !!(el.closest("span.cc-math")
+              || (el.querySelector && el.querySelector("span.cc-math")
+                  && r.cloneContents().querySelector("span.cc-math")));
+  };
+
   function selHide() { selBar.style.display = "none"; }
   function selShow() {
     const s = selText();
     if (!s || !s.rect || (!s.rect.width && !s.rect.height)) { selHide(); return; }
+    // The fifth button appears only over a selection that really contains a formula —
+    // on everything else it would be a button that cannot do anything. Warmed here so
+    // the click itself writes to the clipboard without awaiting a load (Safari).
+    const math = selHasMath();
+    selReadableWrap.style.display = math ? "" : "none";
+    if (math && selReadableChk.checked) loadL2R().catch(() => {});   // on by default
     selBar.style.display = "inline-flex";
     // Measure AFTER it is displayed, then clamp: a selection at the very top or hard
     // against a side would otherwise put the bar off screen.
@@ -4980,9 +5042,20 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   for (const [id, kind] of [["sel-quote", "quote"], ["sel-explain", "explain"], ["sel-append", "append"]]) {
     document.getElementById(id).addEventListener("click", (e) => {
       e.stopPropagation(); e.preventDefault();
-      const s = selText();
-      if (!s) { selHide(); return; }
-      const text = s.text;
+      // …through the same readable switch as 复制: one tick governs all four. The
+      // conversion is the only asynchronous part, so the ordinary click stays sync.
+      if (selWantsReadable()) {
+        selTextMaybeReadable().then((t) => {
+          if (!t) { selHide(); return; }
+          try { window.getSelection().removeAllRanges(); } catch {}
+          selHide();
+          if (kind === "append") selAppend(t); else selQuote(t, SEL_LEAD[kind]);
+        });
+        return;
+      }
+      const s0 = selText();
+      if (!s0) { selHide(); return; }
+      const text = s0.text;
       // Selection cleared BEFORE the composer is focused. Not because clearing it after
       // steals focus — measured, and it does not: focus survived removeAllRanges() in
       // Firefox. It is just the honest order, since after focusing, the document's
@@ -4994,8 +5067,73 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
       else selQuote(text, SEL_LEAD[kind]);
     });
   }
+  // The readable switch: one tick that governs all four actions, shown only when the
+  // selection actually carries a formula. Unchecked = raw LaTeX, because three of the
+  // four put the text in the COMPOSER — back to the model — and LaTeX is what survives
+  // that trip; readable Unicode does not parse back. Remembered, so a reader who always
+  // pastes into documents ticks it once.
+  const RD_KEY = "cc_web_sel_readable";
+  const selReadableWrap = document.getElementById("sel-readable-wrap");
+  const selReadableChk = document.getElementById("sel-readable-chk");
+  // Default ON. (My argument for raw was that 引用/解释/追加 go back to the model, where
+  // LaTeX round-trips and Unicode does not — overruled: reading the quote matters more
+  // than the model re-parsing it, and the model understands ∑ₜ q_θ(v) perfectly well.)
+  // `=== "0"` rather than `!== "1"`, so "never touched it" means ON and only an explicit
+  // untick turns it off.
+  selReadableChk.checked = localStorage.getItem(RD_KEY) !== "0";
+  selReadableChk.addEventListener("change", () => {
+    localStorage.setItem(RD_KEY, selReadableChk.checked ? "1" : "0");
+    if (selReadableChk.checked) loadL2R().catch(() => {});
+  });
+  // Converts ONE formula, or throws. Throwing is the point: a readable copy that
+  // quietly falls back to raw LaTeX looks exactly like a working one, and you find out
+  // in whatever you pasted it into.
+  function readableOne(tex, display) {
+    const conv = window.latex2readable;
+    if (typeof conv !== "function") throw new Error("转换器还没加载好");
+    let r;
+    try { r = conv(tex, { stripText: true, transMatrix: true }); }
+    catch (err) { throw new Error(tex.slice(0, 40) + " — " + (err && err.message ? err.message : err)); }
+    if (!r || typeof r.text !== "string" || !r.text.trim())
+      throw new Error(tex.slice(0, 40) + " — 转换结果为空");
+    return display ? "\n" + r.text + "\n" : r.text;
+  }
+  // What the four actions get. Readable off → the raw text selText() already builds.
+  // Readable on → the same walk with the converter in it; on failure, say so and hand
+  // back null so the caller does NOTHING rather than quietly using the LaTeX.
+  // Does this click need the converter at all? Answered SYNCHRONOUSLY, because the
+  // common path must stay synchronous: an async handler defers filling the composer to
+  // a microtask, which is a behaviour change for every click, not just the math ones.
+  function selWantsReadable() { return selReadableChk.checked && selHasMath(); }
+  async function selTextMaybeReadable() {
+    const s = selText();
+    if (!s) return null;
+    if (!selWantsReadable()) return s.text;
+    try { await loadL2R(); } catch (err) {
+      alert("readable 没能转换,所以什么都没做:转换器加载失败。\n\n"
+            + (err && err.message ? err.message : err));
+      return null;
+    }
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return null;
+    try { return rangeToText(sel.getRangeAt(0), readableOne).trim(); }
+    catch (err) {
+      alert("readable 没能转换,所以什么都没做 —— 不会把原始 LaTeX 冒充成转换结果:\n\n"
+            + (err && err.message ? err.message : err));
+      return null;
+    }
+  }
+
   document.getElementById("sel-copy").addEventListener("click", (e) => {
     e.stopPropagation(); e.preventDefault();
+    if (selWantsReadable()) {
+      selTextMaybeReadable().then((t) => {
+        try { window.getSelection().removeAllRanges(); } catch {}
+        selHide();
+        if (t) copyText(t);
+      });
+      return;
+    }
     const s = selText();
     const text = s ? s.text : "";
     try { window.getSelection().removeAllRanges(); } catch {}

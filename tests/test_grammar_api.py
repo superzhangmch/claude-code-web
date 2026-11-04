@@ -199,6 +199,13 @@ def main():
     leak = urllib.error.HTTPError("http://x", 401, "no", {},
                                   io.BytesIO(b'{"error":{"message":"bad key sk-abcdef123456 / '
                                              b'Authorization: Bearer hunter2"}}'))
+    # An upstream that masks its own key still echoes the prefix — "Incorrect API key
+    # provided: sk-proj-****…" — and `sk-proj-` was one character short of the old rule.
+    short = urllib.error.HTTPError("http://x", 401, "no", {},
+                                   io.BytesIO(b'{"error":{"message":"Incorrect API key '
+                                              b'provided: sk-proj-****abcd"}}'))
+    check("...including a prefix an upstream already masked",
+          "sk-proj-" not in cc_web._llm_err_detail(short), cc_web._llm_err_detail(short)[:80])
     d2 = cc_web._llm_err_detail(leak)
     check("...but nothing key-shaped survives",
           "sk-abcdef123456" not in d2 and "hunter2" not in d2 and "<redacted>" in d2, d2[:90])

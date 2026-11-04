@@ -64,11 +64,54 @@ def main():
     check("...and the quote falls back to the plain selection if anything throws",
           "catch { t = String(sel).trim(); }" in src)
 
+    print("=== the readable switch ===")
+    # The ordinary click must stay SYNCHRONOUS: making every handler async deferred
+    # filling the composer by a microtask, which the smoke test caught as an empty box.
+    check("a click that needs no conversion is not deferred",
+          "function selWantsReadable()" in src
+          and src.count("if (selWantsReadable()) {") == 2)
+    check("it is a checkbox that governs all four actions, not a fifth button",
+          'id="sel-readable-chk"' in src and src.count("selTextMaybeReadable()") >= 2
+          and 'id="sel-readable"' not in src)
+    check("...shown only when the SELECTION carries a formula",
+          'selReadableWrap.style.display = math ? "" : "none"' in src
+          and "const selHasMath = () =>" in src and "r.cloneContents().querySelector" in src)
+    # CHECKED by default: what you quote or copy should read like the formula on the
+    # screen. `!== "0"` and not `=== "1"`, so an untouched browser gets it ON and only an
+    # explicit untick turns it off — and that untick is remembered.
+    check("...checked by default, and the choice is remembered",
+          'localStorage.getItem(RD_KEY) !== "0"' in src
+          and 'localStorage.setItem(RD_KEY, selReadableChk.checked ? "1" : "0")' in src)
+    rb = src[src.index('async function selTextMaybeReadable'):][:1800]
+    # The lesson llm-chat paid for (its commit "去掉假转化"): a readable copy that
+    # quietly falls back to raw LaTeX is indistinguishable from a working one.
+    check("a conversion failure does NOTHING and says so",
+          rb.count("没能转换,所以什么都没做") == 2 and "return null;" in rb,
+          "a silent fall back to raw LaTeX is indistinguishable from success")
+    check("...and the converter is vendored, not fetched from a CDN",
+          'L2R_SRC = "/static/vendor/latex2readable.js"' in src
+          and "cdn" not in src[src.index("const L2R_SRC"):src.index("const selHasMath")].lower())
+    # Warmed when the bar shows over math AND the switch is on — Safari revokes the
+    # clipboard permission if the write happens after a network await, and there is no
+    # reason to fetch 62KB for someone who never ticks it.
+    check("...warmed when the bar appears over math with the switch on",
+          "if (math && selReadableChk.checked) loadL2R().catch(() => {});" in src
+          and "if (selReadableChk.checked) loadL2R().catch(() => {});" in src)
+    check("...and a load failure is not cached for ever",
+          "_l2rP.catch(() => { _l2rP = null; });" in src)
+    vendored = os.path.join(ROOT, "static", "vendor", "latex2readable.js")
+    check("the file is actually in the tree", os.path.exists(vendored)
+          and os.path.getsize(vendored) > 10000, str(os.path.getsize(vendored)) if os.path.exists(vendored) else "missing")
+    dep = os.path.expanduser("~/bin/cc-web-deploy")
+    if os.path.exists(dep):
+        check("...and the deploy list ships it",
+              "static/vendor/latex2readable.js" in open(dep, encoding="utf-8").read())
+
     if not (shutil.which("geckodriver") and shutil.which("firefox")):
         print("SKIP (behaviour): needs geckodriver + firefox")
         print("\nFAILED: " + ", ".join(_fails) if _fails else "\nall pass")
         return 1 if _fails else 0
-    m = re.search(r"\n  (function rangeToText\(range\) \{.*?\n  \})\n", src, re.S)
+    m = re.search(r"\n  (function rangeToText\(range, conv\) \{.*?\n  \})\n", src, re.S)
     if not m:
         check("could extract rangeToText from the page", False)
         print("\nFAILED: " + ", ".join(_fails)); return 1
@@ -113,7 +156,7 @@ def main():
             except Exception:
                 time.sleep(0.25)
         drv = Driver(wd, width=1100, height=800)
-        drv.go(base + "/view?path=/dev/null&token=t")   # any page on the origin: we need a DOM
+        drv.go(base + "/?token=t")                      # any page on the origin: we need a DOM
         drv.wait("document.body ? 1 : 0", tries=60)
         drv.js("document.body.insertAdjacentHTML('beforeend', " + json.dumps(FIXTURE) + "); return 1;")
         drv.js(m.group(1) + "\nwindow.__rangeToText = rangeToText; return 1;")
@@ -130,6 +173,38 @@ def main():
               "外层的" in out and "只用到前缀" in out and "是求和" in out, out)
         # The symptom: KaTeX renders twice (glyphs + MathML), so both land in textContent.
         check("...and none of KaTeX's own output leaks in", "∑tq(v)" not in out, out)
+
+        print("=== 复制readable: the same selection, as Unicode ===")
+        # A second ACTION, not a mode on 复制: one result goes back to a model (LaTeX
+        # round-trips), the other into a document (Unicode reads). The converter is
+        # vendored and only ever sees the FORMULA — prose never passes through it, so it
+        # cannot mangle a sentence, a price or a path.
+        drv.js("""
+          const s = document.createElement('script');
+          s.src = '/static/vendor/latex2readable.js';
+          document.head.appendChild(s);
+          return 1;
+        """)
+        conv_ok = "missing"
+        for _ in range(40):
+            conv_ok = drv.js("return typeof window.latex2readable;")
+            if conv_ok == "function":
+                break
+            time.sleep(0.25)
+        check("the converter is served from this host, not a CDN", conv_ok == "function", str(conv_ok))
+        out3 = drv.js(r"""
+          const p = document.getElementById('p1');
+          const r = document.createRange(); r.selectNodeContents(p);
+          const one = (tex, display) => {
+            const out = window.latex2readable(tex, { stripText: true, transMatrix: true });
+            return display ? "\n" + out.text + "\n" : out.text;
+          };
+          return window.__rangeToText(r, one);
+        """)
+        check("the formula comes out as readable Unicode", ("∑" in out3 or "q_θ" in out3), out3)
+        check("...with no LaTeX left in it", "\\sum" not in out3 and "$" not in out3, out3)
+        check("...and the prose is still the prose",
+              "外层的" in out3 and "是求和" in out3, out3)
 
         print("=== a selection that starts INSIDE a formula ===")
         out2 = drv.js("""

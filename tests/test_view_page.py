@@ -193,6 +193,17 @@ def main():
         check("a path that is not there says so, and on WHICH machine",
               "没有这个文件" in r["text"] and "127.0.0.1" in r["text"], r["text"][:80])
 
+        print("=== a file with no extension is read, not bounced ===")
+        # "not in the renderer list" used to mean "hand it to the browser", which sent
+        # `hostname`, `Makefile`, `LICENSE` and every dotfile to a download instead of a
+        # reader. The server knows what they are, so it is asked.
+        open(os.path.join(home, "hostname"), "w", encoding="utf-8").write("thinkpad-x13\n")
+        r = view("hostname")
+        check("an extension-less text file opens in the reader",
+              "thinkpad-x13" in r["text"] and r["url"].startswith("/view"), str(r)[:120])
+        # (html still goes straight to the browser — checked in its own section below,
+        # where the page being absent is the expected outcome rather than a crash.)
+
         print("=== the raw endpoint sends a browser here ===")
         raw = base + "/api/fs/file?path=" + urllib.parse.quote(os.path.join(home, "doc.md")) + "&token=t"
         drv.go(raw)

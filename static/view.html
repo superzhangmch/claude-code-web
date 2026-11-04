@@ -774,12 +774,37 @@ body {
   });
 
   const path = qs.get("path") || "";
+  // What to do with a path: render it here, or hand it back to the browser.
+  //   * a format this page has a renderer for  → render
+  //   * html / svg / an image / a pdf          → the browser does those better
+  //   * ANYTHING ELSE, including no extension  → ask the server what it is
+  // That last line matters: `hostname`, `Makefile`, `LICENSE`, a dotfile — the files
+  // most likely to have no extension are plain text, and bouncing them to the raw
+  // endpoint (which is what "not in the list" used to mean) sent you to a download
+  // instead of a reader.
+  const FV_BROWSER_EXT = new Set(["html", "htm", "xhtml", "svg", "pdf", "png", "jpg",
+                                  "jpeg", "gif", "webp", "bmp", "ico", "mp4", "mov",
+                                  "mp3", "wav", "zip", "gz", "tar"]);
+  async function route(p) {
+    const e = fvExt(p);
+    if (FV_DOC_EXT.has(e)) return open_(p);
+    // replace(), not assign(): this page was never a destination for those, so Back
+    // should go wherever you came from rather than through here.
+    if (FV_BROWSER_EXT.has(e)) return location.replace(fsFileUrl(p));
+    let ctype = "";
+    try {
+      const h = await authedFetch("/api/fs/file?path=" + encodeURIComponent(p) + "&raw=1",
+                                  { method: "HEAD" });
+      if (h.status === 401) { document.getElementById("tokbox").style.display = ""; return; }
+      ctype = (h.headers.get("content-type") || "").toLowerCase();
+    } catch {}
+    const textish = /^text\/|json|xml|javascript|x-sh|x-python|yaml|csv/.test(ctype);
+    if (ctype && !textish) return location.replace(fsFileUrl(p));
+    return open_(p);                       // unknown or text-ish → read it here
+  }
   if (!path) fail("没有给 path 参数");
   else if (!authToken) document.getElementById("tokbox").style.display = "";
-  // replace(), not assign(): this page was never a destination for those, so Back
-  // should go wherever you came from rather than through here.
-  else if (!FV_DOC_EXT.has(fvExt(path))) location.replace(fsFileUrl(path));
-  else open_(path);
+  else route(path);
 })();
 </script>
 </body>
