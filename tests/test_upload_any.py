@@ -104,11 +104,16 @@ def main():
     m = re.search(r"\n  (async function uploadFiles\(fileList, anyType\) \{.*?\n  \})\n", src, re.S)
     if not m:
         print("  FAIL  could not extract uploadFiles from static/index.html"); return 1
+    # uploadFiles hands the batch to postUploads (shared with 手绘, which uploads a PNG it
+    # drew), so that one comes along too — lifted, not retyped, for the usual reason.
+    mp = re.search(r"\n  (async function postUploads\(payload, previews\) \{.*?\n  \})\n", src, re.S)
+    if not mp:
+        print("  FAIL  could not extract postUploads from static/index.html"); return 1
     # The silent filter, by shape rather than by name: any `filter` on the picked list
     # that keeps only images would put the bug straight back.
     if re.search(r"files\s*=\s*files\.filter\([^)]*image/", m.group(1)):
         print("  FAIL  uploadFiles filters non-images out again — that is the bug"); return 1
-    js = JS.replace("__UPLOAD__", m.group(1))
+    js = JS.replace("__UPLOAD__", m.group(1) + "\n" + mp.group(1))
     with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as fh:
         fh.write(js); path = fh.name
     try:

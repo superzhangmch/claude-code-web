@@ -1648,6 +1648,10 @@ mark.find-mark.at { background: var(--accent); color: var(--bg); }
   text-align: left; font-size: 13px;
 }
 .asks-menu .ask-row:hover, #bm-modal .ask-row:hover { border-color: var(--accent); }
+/* The 🔗 list's rows ARE anchors (so middle-click and long-press do what they do
+   everywhere else), and an anchor arrives underlined and link-coloured. */
+#rlinks-menu .ask-row { text-decoration: none; }
+#rlinks-menu .ask-n { color: var(--accent); }     /* the count is the point of the row */
 .asks-menu .ask-row.current { border-color: var(--accent); color: var(--accent); font-weight: 700; }
 .asks-menu .ask-n, #bm-modal .ask-n { color: var(--muted); font-size: 11px; flex-shrink: 0;
                     font-variant-numeric: tabular-nums; }
@@ -1842,6 +1846,83 @@ footer button.send {
   width: 100%; max-width: 480px;
   max-height: 80vh; overflow-y: auto;
   display: flex; flex-direction: column; gap: 10px;
+}
+/* 手绘 pad. Wider than a dialog because it is a drawing surface, not a form — and on a
+   phone it takes the whole width ("手机上 左右占满"): a sketch you make with a finger is
+   as big as the screen allows, and 20px of backdrop on each side buys nothing. */
+.sketch-card { max-width: 760px; }
+.sketch-hint { color: var(--muted); font-size: 11px; margin-right: auto; }
+.sketch-wrap {
+  flex: 1 1 auto; min-height: 240px;
+  background: #fff; border: 1px solid var(--border); border-radius: 6px;
+  overflow: hidden; line-height: 0;
+}
+/* touch-action: none — otherwise the first finger-drag scrolls the page instead of
+   drawing a line, and on iOS it also triggers pull-to-refresh. */
+#sketch-canvas { width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; }
+/* With a photo loaded the canvas is the PICTURE's size, so it keeps the picture's
+   proportions instead of being stretched to the box — 100%x100% on a 4:3 photo in a 16:9
+   box is a portrait of someone else.
+   The surrounding area has NO colour and NO border of its own: a dark mat was the first
+   version and it read as part of the image ("这里黑背景不对。我都不知道是不是他属于
+   img"). The border moves onto the canvas, so what is bordered IS the picture, and
+   everything outside it is plainly the dialog. */
+.sketch-wrap.photo {
+  display: flex; align-items: center; justify-content: center;
+  background: transparent; border-color: transparent;
+}
+.sketch-wrap.photo #sketch-canvas {
+  width: auto; height: auto; max-width: 100%; max-height: 100%;
+  border: 1px solid var(--border); border-radius: 4px;
+}
+/* The two declared rows. The toolbar itself is a column; each row lays out across. */
+.sketch-tools { flex-direction: column; align-items: stretch; gap: 6px; }
+.sk-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+/* The slider does not get to grow: it used to take every spare pixel and push 撤销 /
+   清空 / 完成 onto a line of their own. */
+.sketch-tools #sketch-size { flex: 0 1 90px; min-width: 70px; }
+.sketch-actions { display: inline-flex; gap: 6px; align-items: center; margin-left: auto; }
+.sketch-tools .btn.on { border-color: var(--accent); color: var(--fg); }
+/* 上传 is the one button the whole dialog exists to reach, so it is filled rather than
+   outlined — at a glance the eye should find it without reading the row. */
+.sketch-tools .btn.primary { border-color: var(--accent); }
+#sketch-done {
+  background: var(--accent); border-color: var(--accent); color: #fff;
+  font-weight: 700; padding: 6px 16px; margin-left: 2px;
+}
+#sketch-done:hover { filter: brightness(1.12); }
+#sketch-done:active { filter: brightness(0.95); }
+/* The swatches. Round, the size of a fingertip target, and the chosen one wears a ring
+   rather than changing shape — so picking a colour does not move the other four. */
+.sketch-colors { display: flex; gap: 6px; align-items: center; }
+.sketch-colors .sk-sw {
+  width: 26px; height: 26px; border-radius: 50%; padding: 0; cursor: pointer;
+  background: var(--sw); border: 2px solid var(--border);
+}
+.sketch-colors .sk-sw.on { border-color: var(--fg); box-shadow: 0 0 0 2px var(--panel) inset; }
+/* Narrow enough for a phone: the second row carries the slider, five swatches and three
+   buttons, and it is the one that overflowed into a third and fourth line.
+   AFTER the rules it overrides, not before: this block first sat above
+   `.sketch-colors .sk-sw`, which has the same specificity and therefore won wherever it
+   came later — the media query was dead code and the phone kept the big swatches. */
+@media (orientation: portrait), (max-width: 640px) {
+  .sketch-tools .btn { padding: 5px 7px; font-size: 12px; }
+  .sketch-tools #sketch-size { flex: 0 1 56px; min-width: 46px; }
+  .sketch-colors { gap: 4px; }
+  .sketch-colors .sk-sw { width: 22px; height: 22px; border-width: 2px; }
+  #sketch-done { padding: 5px 12px; }
+}
+.sketch-cropbar { display: inline-flex; gap: 6px; align-items: center; }
+/* While cropping, the other tools are not what you want — dimmed rather than removed, so
+   the toolbar does not change shape under your finger. */
+.sketch-tools.cropping > .btn:not(#sketch-crop), .sketch-tools.cropping > .sketch-colors,
+.sketch-tools.cropping > #sketch-size { opacity: .35; pointer-events: none; }
+@media (orientation: portrait), (max-width: 640px) {
+  #sketch-modal { padding: 0; }
+  #sketch-modal .sketch-card {
+    max-width: none; width: 100%; height: 100%; max-height: 100%;
+    border-radius: 0; border-left: 0; border-right: 0; padding: 10px;
+  }
 }
 .modal-card h2 { margin: 0; font-size: 15px; }
 .modal-card p { margin: 0; color: var(--muted); font-size: 12px; }
@@ -2987,6 +3068,72 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     </div>
   </div>
 
+  <!-- 手绘: a pad, and what you draw leaves as an image attachment — the same chip, the
+       same `@<path>` on send as a photo. Drawn at device resolution (see openSketch) so
+       a line is a line and not four grey pixels on a retina screen. -->
+  <div id="sketch-modal" class="modal">
+    <div class="modal-card sketch-card">
+      <div class="modal-row">
+        <h3 id="sketch-title">手绘</h3>
+        <span class="sketch-hint" id="sketch-hint">画完「完成」→ 作为图片附件</span>
+        <button id="sketch-cancel" class="btn" title="丢弃">✕</button>
+      </div>
+      <div id="sketch-wrap" class="sketch-wrap">
+        <canvas id="sketch-canvas"></canvas>
+      </div>
+      <!-- Two rows, fixed: what you draw WITH on top, what you draw with it underneath.
+           One wrapping strip came out as four lines on a phone ("这里不能两行吗?") because
+           wrapping is decided by widths nobody controls — a row you declare is a row. -->
+      <div class="modal-row sketch-tools">
+       <span class="sk-row">
+        <button id="sketch-pen" class="btn" title="笔">✏️</button>
+        <button id="sketch-line" class="btn" title="直线 — 拖拽,松手落笔">╱</button>
+        <button id="sketch-rect" class="btn" title="矩形 — 拖拽,松手落笔">▭</button>
+        <button id="sketch-ellipse" class="btn" title="椭圆 — 拖拽,松手落笔">◯</button>
+        <button id="sketch-eraser" class="btn" title="橡皮">🩹</button>
+        <!-- 剪切: drag the part you want, then press it again to keep only that. A
+             picked photo is usually mostly not the point — the point is one dialog, one
+             panel, one line of a log. -->
+        <button id="sketch-crop" class="btn" title="剪切 — 框出要保留的部分">⧉ 剪切</button>
+        <!-- Shown only while cropping. "Press ⧉ again to confirm" was the first design and
+             nobody could be expected to know it: a crop needs a visible yes and a visible
+             no, next to the box they apply to. -->
+        <span id="sketch-crop-bar" class="sketch-cropbar" style="display:none">
+          <!-- 确定 / 取消, not 裁切 / 取消: the tool beside them is already called 剪切,
+               and two buttons a thumb apart reading 剪切 and 裁切 are the same word twice
+               ("剪切 剪裁 为啥两个?意思一样啊"). The pair here only answers yes or no. -->
+          <button id="sketch-crop-ok" class="btn primary" title="保留框内的部分">✓ 确定</button>
+          <button id="sketch-crop-cancel" class="btn" title="不剪了">✕ 取消</button>
+        </span>
+       </span>
+       <span class="sk-row">
+        <input id="sketch-size" type="range" min="1" max="24" value="3" title="粗细">
+        <!-- Five, which is what was asked for and is also all a sketch needs: ink, and
+             four that read as DIFFERENT from it at a glance and from each other. A full
+             colour picker was the first version — it asks you to choose a hue when what
+             you wanted was "the other colour". -->
+        <span id="sketch-colors" class="sketch-colors">
+          <button class="sk-sw on" data-color="#111111" style="--sw:#111111" title="黑"></button>
+          <button class="sk-sw" data-color="#e5484d" style="--sw:#e5484d" title="红"></button>
+          <button class="sk-sw" data-color="#2f6feb" style="--sw:#2f6feb" title="蓝"></button>
+          <button class="sk-sw" data-color="#2ea043" style="--sw:#2ea043" title="绿"></button>
+          <button class="sk-sw" data-color="#e3a008" style="--sw:#e3a008" title="黄"></button>
+        </span>
+        <!-- 撤销 / 清空 / 完成 are the three that are not about HOW you draw, so they sit
+             together after the colours and are pushed to the end of the bar. Grouped and
+             margin-left:auto rather than merely last in the markup: the toolbar wraps on
+             a phone, and "last in the source" put them on a line of their own above the
+             colours, which is not "after" in the only sense that matters — what you see. -->
+        <span class="sketch-actions">
+          <button id="sketch-undo" class="btn" title="撤销一笔">↶</button>
+          <button id="sketch-clear" class="btn" title="清空">清空</button>
+          <button id="sketch-done" class="btn primary" title="作为图片附件发出去">上传</button>
+        </span>
+       </span>
+      </div>
+    </div>
+  </div>
+
   <div id="files-modal" class="modal">
     <div class="modal-card files-card">
       <div class="modal-row">
@@ -3397,10 +3544,14 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
            back you read downwards, and ⤓ already returns you to the latest.
            Order is tail ☰ ↑ ⤓ and the separator is gone — both asked for directly. -->
       <button id="jump-asks" title="列出你的提问,点一条跳过去(键盘 u / U 上下逐条跳)">☰</button>
+      <button id="jump-links" title="这个 session 里你点过的链接(最近 8 个,带次数)">🔗</button>
       <button id="jump-prev-ask" title="跳到上一条你的提问(键盘 u;U 往下一条)">↑</button>
       <button id="jump-bottom" title="Jump to latest">⤓</button>
     </div>
     <div id="asks-menu" class="asks-menu" style="display:none"></div>
+    <!-- Same box as the ☰ list, deliberately: it is the same gesture in the same corner,
+         and a second popup style would read as a second kind of thing. -->
+    <div id="rlinks-menu" class="asks-menu" style="display:none"></div>
     <div class="input-row">
       <input id="upload-input" type="file" accept="image/*" multiple style="display:none">
       <!-- 📎 left · text · 🎤 ➤ right, and every button the FULL height of the row. 🎤 and
@@ -3411,7 +3562,7 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
            the buttons on their own row underneath (.input-row.stack). That is the shape
            a phone messenger uses, and it stops a growing box from squeezing the
            buttons. -->
-      <button id="upload-btn" class="icon" title="Attach a file ≤10MB (long-press: a picker that shows every type)">📎</button>
+      <button id="upload-btn" class="icon" title="Attach a file ≤10MB (long-press: 图片 / 任意文件 / 手绘)">📎</button>
       <textarea id="input" placeholder="Reply…" rows="1"></textarea>
       <div class="in-right">
         <button id="mic-btn" class="icon" title="语音输入(录音→识别→整理)">🎤</button>
@@ -12512,7 +12663,21 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     if (e.key === "Escape" && asksMenu.style.display !== "none") {
       e.preventDefault(); hideAsksMenu(); return;
     }
+    if (e.key === "Escape" && rlinksMenu.style.display !== "none") {
+      e.preventDefault(); hideRecentLinks(); return;
+    }
     if (e.key === "Escape" && document.activeElement === inputEl) { inputEl.blur(); return; }
+    // The 手绘 pad is a global overlay too — openable from the home/picker, where the
+    // transcript view is not shown — so it goes ABOVE the bail-out below. (It was under
+    // it at first, and Esc did nothing anywhere except inside a transcript.) It is a
+    // full-screen surface with no text in it, so every single-letter shortcut further
+    // down would otherwise fire at the windows UNDERNEATH it: `u` paging, `x` closing
+    // something, a digit switching tabs. Esc closes it, discarding the drawing, which is
+    // what Esc means everywhere else here. Nothing else gets through.
+    if (sketchOpen() && !_isEditable(document.activeElement)) {
+      if (e.key === "Escape") { e.preventDefault(); closeSketch(); }
+      return;
+    }
     // the tabs viewer is a global overlay (can be open from the home/picker where
     // the transcript view isn't shown) → don't bail before its passthrough branch.
     if (!tvEl.classList.contains("show") && !tabsModal.classList.contains("show")) return;
@@ -14899,6 +15064,14 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
       const isImg = (f.type || "").startsWith("image/");
       previews.push({ name: f.name || noun, dataUrl: isImg ? dataUrl : null });
     }
+    await postUploads(payload, previews);
+  }
+
+  // POST the batch and register what comes back as pending attachments. Shared, because
+  // a drawing is an upload like any other: the sketch pad hands the same shape here and
+  // therefore gets the same chip, the same preview and the same `@<path>` on send. A
+  // second copy of this would be a second place for "attached but never sent" to hide.
+  async function postUploads(payload, previews) {
     let resp;
     try {
       resp = await authedFetch("/api/upload", {
@@ -14909,12 +15082,12 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     } catch (e) {
       hideLoading();
       alert("Upload failed: " + e);
-      return;
+      return false;
     }
     hideLoading();
     if (!resp.ok) {
       alert("Upload failed: " + await resp.text());
-      return;
+      return false;
     }
     const data = await resp.json();
     (data.files || []).forEach((srv, idx) => {
@@ -14926,7 +15099,416 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     });
     renderUploadRow();
     inputEl.focus();
+    return true;
   }
+
+  // ---------- 手绘: draw a diagram, send it as an image ----------
+  // Some things are a sketch, not a sentence — a layout, an arrow between two boxes, the
+  // shape of a bug. The pad writes a PNG and hands it to postUploads(), so from there on
+  // it is indistinguishable from a photo you attached: same chip, same preview, same
+  // `@<path>` spliced on send. Nothing about the sending path knows this feature exists.
+  const sketchModal = document.getElementById("sketch-modal");
+  const sketchCanvas = document.getElementById("sketch-canvas");
+  const sketchSize = document.getElementById("sketch-size");
+  let sketchInk = "#111111";                 // the chosen swatch; the eraser paints paper
+  // pen / eraser draw as you move; line, rect and ellipse are DRAGGED: press, pull,
+  // release. The shape follows the pointer the whole time rather than appearing on
+  // release, because a rectangle you cannot see until you let go is a rectangle you
+  // draw three times.
+  const SK_TOOLS = ["pen", "line", "rect", "ellipse", "eraser", "crop"];
+  const sketchToolBtn = Object.fromEntries(
+    SK_TOOLS.map(t => [t, document.getElementById("sketch-" + t)]));
+  let _skCtx = null, _skDrawing = false, _skTool = "pen", _skStack = [], _skLast = null;
+  let _skStart = null, _skBase = null;     // where the drag began, and the canvas under it
+  let _skCropRect = null;                  // the pending 剪切 selection, in canvas pixels
+  let _skFrozen = false;                   // canvas size is the PICTURE's, not the box's
+  // A picked photo opened for editing rather than a blank page: 剪切 and 圈点 before it
+  // is uploaded ("local img 上传 能不能支持编辑再上传"). Non-null while the pad holds one,
+  // and it changes what 完成 exports — a photo is not cropped to its ink.
+  let _skPhoto = null;                     // {name, type} of the image being edited
+  const _skShape = () => _skTool === "line" || _skTool === "rect" || _skTool === "ellipse"
+                      || _skTool === "crop";
+
+  const sketchOpen = () => sketchModal.classList.contains("show");
+
+  function skSetTool(tool) {
+    _skTool = SK_TOOLS.includes(tool) ? tool : "pen";
+    for (const t of SK_TOOLS) sketchToolBtn[t].classList.toggle("on", t === _skTool);
+  }
+  // One undo step = one stroke, kept as a bitmap. A path list would be smaller, but this
+  // cannot drift from what is actually on the canvas — and 20 strokes of a phone-sized
+  // canvas is a few MB, which is why the stack is capped rather than unbounded.
+  const SK_UNDO_MAX = 20;
+  function skPush() {
+    try { _skStack.push(_skCtx.getImageData(0, 0, sketchCanvas.width, sketchCanvas.height)); } catch {}
+    if (_skStack.length > SK_UNDO_MAX) _skStack.shift();
+  }
+  function skUndo() {
+    const prev = _skStack.pop();
+    if (prev) _skCtx.putImageData(prev, 0, 0);
+  }
+  function skClear() {
+    skPush();
+    _skCtx.fillStyle = "#fff";
+    _skCtx.fillRect(0, 0, sketchCanvas.width, sketchCanvas.height);
+  }
+  // The canvas is sized in DEVICE pixels and scaled down by CSS, so a 1px line is 1px on
+  // the screen and the exported PNG is at full resolution. Resizing would otherwise clear
+  // it, so the existing drawing is carried across.
+  function skFit() {
+    // A loaded photo and a confirmed crop own their pixel size. Re-fitting them to the
+    // box on every resize would resample the picture (and on a phone, rotating the
+    // screen would do it twice) — the CSS already letterboxes it to fit.
+    if (_skFrozen) return;
+    const wrap = document.getElementById("sketch-wrap");
+    const r = wrap.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
+    if (sketchCanvas.width === w && sketchCanvas.height === h) return;
+    const old = sketchCanvas.width && sketchCanvas.height ? sketchCanvas.toDataURL() : "";
+    sketchCanvas.width = w; sketchCanvas.height = h;
+    _skCtx = sketchCanvas.getContext("2d", { willReadFrequently: true });
+    _skCtx.fillStyle = "#fff"; _skCtx.fillRect(0, 0, w, h);
+    _skCtx.lineCap = "round"; _skCtx.lineJoin = "round";
+    if (old) { const im = new Image(); im.onload = () => _skCtx.drawImage(im, 0, 0, w, h); im.src = old; }
+  }
+  // Canvas pixels, not CSS pixels: the two differ by the dpr scale above, and mixing them
+  // draws the line somewhere other than under the finger.
+  function skPos(e) {
+    const r = sketchCanvas.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * (sketchCanvas.width / r.width),
+             y: (e.clientY - r.top) * (sketchCanvas.height / r.height) };
+  }
+  // One place decides what the nib looks like, so a shape and a freehand line of the
+  // same setting come out the same weight — the eraser is just a fat white nib.
+  function skInkStyle(dpr) {
+    const erase = _skTool === "eraser";
+    _skCtx.strokeStyle = erase ? "#fff" : sketchInk;
+    _skCtx.lineWidth = Math.max(1, (+sketchSize.value || 3) * dpr) * (erase ? 3 : 1);
+  }
+  const skDpr = () => sketchCanvas.width / Math.max(1, sketchCanvas.getBoundingClientRect().width);
+  function skShapeTo(to) {
+    if (_skBase) _skCtx.putImageData(_skBase, 0, 0);   // rub out the previous preview
+    const a = _skStart, x = Math.min(a.x, to.x), y = Math.min(a.y, to.y);
+    const w = Math.abs(to.x - a.x), h = Math.abs(to.y - a.y);
+    if (_skTool === "crop") {
+      _skCropRect = { x, y, w, h };
+      skDrawCrop();
+      return;
+    }
+    skInkStyle(skDpr());
+    _skCtx.beginPath();
+    if (_skTool === "line") { _skCtx.moveTo(a.x, a.y); _skCtx.lineTo(to.x, to.y); }
+    else if (_skTool === "rect") _skCtx.rect(x, y, w, h);
+    else _skCtx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+    _skCtx.stroke();
+  }
+  // What a crop looks like while you are deciding: everything OUTSIDE the box is dimmed,
+  // so the box reads as "this is what you keep" without having to be told. Drawn over the
+  // snapshot taken when cropping started and never into the picture itself — cancelling
+  // has to leave the original untouched.
+  function skDrawCrop() {
+    if (!_skCtx) return;
+    if (_skBase) _skCtx.putImageData(_skBase, 0, 0);
+    const r = _skCropRect;
+    const W = sketchCanvas.width, H = sketchCanvas.height, dpr = skDpr();
+    _skCtx.save();
+    _skCtx.fillStyle = "rgba(0,0,0,0.45)";
+    if (!r) {
+      _skCtx.fillRect(0, 0, W, H);
+    } else {
+      _skCtx.fillRect(0, 0, W, r.y);                               // above
+      _skCtx.fillRect(0, r.y + r.h, W, H - (r.y + r.h));            // below
+      _skCtx.fillRect(0, r.y, r.x, r.h);                            // left
+      _skCtx.fillRect(r.x + r.w, r.y, W - (r.x + r.w), r.h);        // right
+      _skCtx.strokeStyle = "#fff"; _skCtx.lineWidth = Math.max(1, 1.5 * dpr);
+      _skCtx.setLineDash([6 * dpr, 4 * dpr]);
+      _skCtx.strokeRect(r.x, r.y, r.w, r.h);
+      // Corner ticks: they say "this is a frame you can redraw", which a plain dashed
+      // rectangle on a photo does not.
+      const t = Math.max(8, Math.min(r.w, r.h) * 0.12);
+      _skCtx.setLineDash([]); _skCtx.lineWidth = Math.max(2, 3 * dpr);
+      for (const [cx, cy, sx, sy] of [[r.x, r.y, 1, 1], [r.x + r.w, r.y, -1, 1],
+                                      [r.x, r.y + r.h, 1, -1], [r.x + r.w, r.y + r.h, -1, -1]]) {
+        _skCtx.beginPath();
+        _skCtx.moveTo(cx + sx * t, cy); _skCtx.lineTo(cx, cy); _skCtx.lineTo(cx, cy + sy * t);
+        _skCtx.stroke();
+      }
+    }
+    _skCtx.restore();
+  }
+  // Entering 剪切 proposes a box instead of a blank instruction: most of the time the
+  // middle is what you want, and a visible frame explains the gesture better than the
+  // sentence that used to be here.
+  function skCropEnter() {
+    if (!_skCtx) return;
+    _skBase = null;
+    try { _skBase = _skCtx.getImageData(0, 0, sketchCanvas.width, sketchCanvas.height); } catch {}
+    const W = sketchCanvas.width, H = sketchCanvas.height;
+    _skCropRect = { x: Math.round(W * 0.1), y: Math.round(H * 0.1),
+                    w: Math.round(W * 0.8), h: Math.round(H * 0.8) };
+    document.getElementById("sketch-crop-bar").style.display = "";
+    document.querySelector(".sketch-tools").classList.add("cropping");
+    skDrawCrop();
+    skCropHint();
+  }
+  function skCropLeave(apply) {
+    const r = _skCropRect;
+    document.getElementById("sketch-crop-bar").style.display = "none";
+    document.querySelector(".sketch-tools").classList.remove("cropping");
+    if (apply && r && r.w >= 4 && r.h >= 4) {
+      skApplyCrop();
+    } else if (_skBase) {
+      _skCtx.putImageData(_skBase, 0, 0);        // cancel → the picture as it was
+    }
+    _skCropRect = null; _skBase = null;
+    if (_skTool === "crop") skSetTool("pen");
+    skCropHint();
+  }
+  function skCropHint() {
+    const h = document.getElementById("sketch-hint");
+    h.textContent = _skCropRect
+      ? "拖动框出要保留的部分,然后按 ✓ 确定"
+      : (_skPhoto ? "⧉ 剪切 · 笔/形状圈点 · 完成后上传" : "画完「完成」→ 作为图片附件");
+  }
+  // Confirming the crop: keep what is inside the box, at the SAME pixel density, and
+  // resize the canvas to it so everything downstream (undo, export) sees one picture.
+  function skApplyCrop() {
+    const r = _skCropRect;
+    if (!r || r.w < 4 || r.h < 4) return false;
+    const keep = document.createElement("canvas");
+    keep.width = Math.round(r.w); keep.height = Math.round(r.h);
+    // From the snapshot taken when the drag began — the live canvas has the dashed box
+    // drawn on it, and cropping the preview would bake those ants into the picture.
+    const srcCanvas = document.createElement("canvas");
+    srcCanvas.width = sketchCanvas.width; srcCanvas.height = sketchCanvas.height;
+    const sctx = srcCanvas.getContext("2d");
+    if (_skBase) sctx.putImageData(_skBase, 0, 0);
+    else sctx.drawImage(sketchCanvas, 0, 0);
+    keep.getContext("2d").drawImage(srcCanvas, Math.round(r.x), Math.round(r.y),
+                                    keep.width, keep.height, 0, 0, keep.width, keep.height);
+    skPush();
+    sketchCanvas.width = keep.width; sketchCanvas.height = keep.height;
+    _skCtx = sketchCanvas.getContext("2d", { willReadFrequently: true });
+    _skCtx.fillStyle = "#fff"; _skCtx.fillRect(0, 0, keep.width, keep.height);
+    _skCtx.lineCap = "round"; _skCtx.lineJoin = "round";
+    _skCtx.drawImage(keep, 0, 0);
+    _skCropRect = null;
+    _skFrozen = true;            // the canvas is now sized to the crop, not to the box
+    document.getElementById("sketch-wrap").classList.add("photo");   // …so letterbox it
+    return true;
+  }
+  function skStroke(to) {
+    const dpr = skDpr();
+    skInkStyle(dpr);
+    _skCtx.beginPath();
+    _skCtx.moveTo(_skLast.x, _skLast.y);
+    _skCtx.lineTo(to.x, to.y);
+    _skCtx.stroke();
+    _skLast = to;
+  }
+  sketchCanvas.addEventListener("pointerdown", (e) => {
+    if (!_skCtx) return;
+    e.preventDefault();
+    skPush();
+    _skDrawing = true;
+    _skLast = _skStart = skPos(e);
+    if (_skTool === "crop") {
+      // _skBase was taken when 剪切 was entered and holds the picture WITHOUT the dim
+      // overlay. Re-taking it here would snapshot the overlay and bake it in.
+      _skStack.pop();                        // this drag is not an undo step of its own
+    } else if (_skShape()) {
+      // The undo snapshot doubles as the clean background every preview frame is drawn
+      // on top of — one getImageData per drag, not one per pointermove.
+      _skBase = _skStack[_skStack.length - 1] || null;
+    } else {
+      _skBase = null;
+      skStroke(_skLast);                     // a tap leaves a dot, not nothing
+    }
+    try { sketchCanvas.setPointerCapture(e.pointerId); } catch {}
+  });
+  sketchCanvas.addEventListener("pointermove", (e) => {
+    if (!_skDrawing) return;
+    e.preventDefault();
+    // Coalesced events: a fast stroke on a 120Hz screen delivers several positions per
+    // frame, and taking only the last one draws a polygon instead of a curve.
+    // …and an EMPTY list falls back to the event: `|| [e]` does not catch [], and an
+    // empty array iterates zero times, i.e. draws nothing at all. Firefox returns []
+    // for any untrusted event, which is also how the test found this.
+    if (_skShape()) { skShapeTo(skPos(e)); return; }   // one rubber-band frame, not a trail
+    const co = e.getCoalescedEvents ? e.getCoalescedEvents() : null;
+    const pts = (co && co.length) ? co : [e];
+    for (const p of pts) skStroke(skPos(p));
+  });
+  for (const ev of ["pointerup", "pointercancel", "pointerleave"]) {
+    sketchCanvas.addEventListener(ev, () => {
+      _skDrawing = false;
+      if (_skTool !== "crop") _skBase = null;   // a crop keeps its clean copy until ✓ / ✕
+    });
+  }
+
+  // 📎 → 「图片 + 编辑」: the picked file is drawn at its own resolution and the pad
+  // becomes an editor. Everything else about the pad is unchanged — the same tools, the
+  // same 完成, the same upload — which is the only reason this is a small feature.
+  function openSketchWithImage(file) {
+    const url = URL.createObjectURL(file);
+    const im = new Image();
+    im.onload = () => {
+      sketchModal.classList.add("show");
+      skSetTool("pen");
+      _skStack = []; _skCropRect = null;
+      _skPhoto = { name: file.name || "image.png", type: file.type || "image/png" };
+      // Capped on the way IN as well: a 12-megapixel phone photo makes every undo
+      // snapshot 48MB, and the pad would be editing pixels nobody will ever see.
+      const k = Math.min(1, 1600 / Math.max(im.width, im.height));
+      const w = Math.max(1, Math.round(im.width * k)), h = Math.max(1, Math.round(im.height * k));
+      _skFrozen = false;
+      sketchCanvas.width = w; sketchCanvas.height = h;
+      _skCtx = sketchCanvas.getContext("2d", { willReadFrequently: true });
+      _skCtx.fillStyle = "#fff"; _skCtx.fillRect(0, 0, w, h);
+      _skCtx.lineCap = "round"; _skCtx.lineJoin = "round";
+      _skCtx.drawImage(im, 0, 0, w, h);
+      _skFrozen = true;                    // its size is the picture's from here on
+      document.getElementById("sketch-wrap").classList.add("photo");
+      document.getElementById("sketch-title").textContent = "编辑图片";
+      skCropHint();
+      URL.revokeObjectURL(url);
+    };
+    im.onerror = () => { URL.revokeObjectURL(url); alert("这张图片打不开"); };
+    im.src = url;
+  }
+  function openSketch() {
+    sketchModal.classList.add("show");
+    skSetTool("pen");
+    _skStack = []; _skCropRect = null; _skPhoto = null; _skFrozen = false;
+    document.getElementById("sketch-wrap").classList.remove("photo");
+    document.getElementById("sketch-title").textContent = "手绘";
+    skCropHint();
+    // After display:flex, so the wrap has a size to measure.
+    requestAnimationFrame(() => {
+      sketchCanvas.width = 0; sketchCanvas.height = 0;   // force a fresh, blank fit
+      skFit();
+    });
+  }
+  function closeSketch() {
+    sketchModal.classList.remove("show");
+    _skDrawing = false;
+    _skStack = [];
+    _skBase = null;
+    _skCropRect = null;
+    _skPhoto = null;
+    _skFrozen = false;
+  }
+  // Where the ink is. One pass answers both questions that matter at 完成: whether
+  // anything was drawn at all, and what to crop to. Returns null for a blank page.
+  function skInkBox() {
+    const W = sketchCanvas.width, H = sketchCanvas.height;
+    let d;
+    try { d = _skCtx.getImageData(0, 0, W, H).data; }
+    catch { return { x0: 0, y0: 0, x1: W - 1, y1: H - 1 }; }   // unreadable → send it whole
+    let x0 = W, y0 = H, x1 = -1, y1 = -1;
+    for (let y = 0; y < H; y++) {
+      const row = y * W * 4;
+      for (let x = 0; x < W; x++) {
+        const i = row + x * 4;
+        if (d[i] === 255 && d[i + 1] === 255 && d[i + 2] === 255) continue;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+    }
+    return x1 < 0 ? null : { x0, y0, x1, y1 };
+  }
+  async function sketchDone() {
+    if (!_skCtx) { closeSketch(); return; }
+    // "Did anyone draw?" is a question about pixels. The first version asked whether the
+    // base64 was short, and a blank 720x240 PNG is 1.8KB — it compresses well, it is not
+    // small — so every abandoned pad attached a white page for claude to describe.
+    // An EDITED PHOTO is exported whole: its white is part of the picture (a screenshot
+    // of a dialog is mostly white), and "trim to the ink" would eat the margins of the
+    // very thing being annotated. Cropping a photo is what ⧉ is for, and it already
+    // happened. A blank page still means "changed my mind" — but only for a drawing.
+    const box = _skPhoto ? { x0: 0, y0: 0, x1: sketchCanvas.width - 1, y1: sketchCanvas.height - 1 }
+                         : skInkBox();
+    if (!box) { closeSketch(); return; }
+    // And what gets sent is the DRAWING, not the pad it was drawn on. A phone's pad is
+    // tall; a sketch in the middle of it arrived as a small figure adrift in white, which
+    // is both harder to read and more tokens of nothing. Cropped to the ink with a 5%
+    // margin — one margin on all four sides, from the longer side, so a wide sketch and a
+    // tall one get the same visual breathing room rather than a squashed one.
+    const iw = box.x1 - box.x0 + 1, ih = box.y1 - box.y0 + 1;
+    const m = _skPhoto ? 0 : Math.round(Math.max(iw, ih) * 0.05);   // a photo needs no mat
+    const fw = iw + m * 2, fh = ih + m * 2;
+    // …and downsampled. A phone pad at devicePixelRatio 3 produced a 1119x1956 PNG of a
+    // line drawing: 2 megapixels, ~2650 image tokens, to carry strokes that read fine at a
+    // fraction of it. The cap was measured, not guessed, on the densest thing anyone
+    // sketches — a page of handwritten Chinese ("你调节分辨率 试试 看多少足以 用这个图"):
+    //
+    //   1000px → 629x1000, ~840 tokens, indistinguishable from the original
+    //    640px → 403x640,  ~344 tokens, strokes intact, characters clear
+    //    400px → 252x400,  ~134 tokens, readable but thinning
+    //    320px → 201x320,   ~86 tokens, shape survives, fine detail gone   ← chosen
+    //
+    // 320 after looking at all four ("320 都够"): a sketch is a shape, an arrow, a
+    // layout — the things that survive at this size — and 86 tokens buys the picture
+    // where 2650 bought the same picture. Raise this one constant if a drawing ever
+    // comes back unreadable; everything else about the pad stays as it is.
+    //
+    // A sketch already smaller than the cap is left alone rather than blown up.
+    // 320 for a drawing; a photo or a screenshot carries detail and small text, so it
+    // keeps more. Still capped — an 8MP phone photo is 11k image tokens of mostly
+    // nothing, and 1024 is the long side at which a screenshot's text stays readable.
+    const SK_MAX_SIDE = _skPhoto ? 1024 : 320;
+    const k = Math.min(1, SK_MAX_SIDE / Math.max(fw, fh));
+    const out = document.createElement("canvas");
+    out.width = Math.max(1, Math.round(fw * k)); out.height = Math.max(1, Math.round(fh * k));
+    const octx = out.getContext("2d");
+    octx.fillStyle = "#fff"; octx.fillRect(0, 0, out.width, out.height);
+    octx.imageSmoothingEnabled = true; octx.imageSmoothingQuality = "high";
+    octx.drawImage(sketchCanvas, box.x0, box.y0, iw, ih,
+                   Math.round(m * k), Math.round(m * k),
+                   Math.round(iw * k), Math.round(ih * k));
+    const dataUrl = out.toDataURL("image/png");
+    const i = dataUrl.indexOf(",");
+    const b64 = i >= 0 ? dataUrl.slice(i + 1) : dataUrl;
+    if (!b64) { closeSketch(); return; }
+    // Named after what it is, and after the file it came from when it came from one —
+    // "sketch.png" on an edited screenshot tells you nothing in the chip row.
+    const base = _skPhoto ? (_skPhoto.name || "image").replace(/\.[^.]*$/, "") : "";
+    const name = _skPhoto ? base + "-edited.png" : "sketch.png";
+    closeSketch();
+    showLoading("Uploading sketch…");
+    await postUploads({ files: [{ name, content_type: "image/png", b64 }], allow_any: false },
+                      [{ name, dataUrl }]);
+  }
+  document.getElementById("sketch-cancel").addEventListener("click", closeSketch);
+  document.getElementById("sketch-done").addEventListener("click", sketchDone);
+  document.getElementById("sketch-clear").addEventListener("click", skClear);
+  document.getElementById("sketch-undo").addEventListener("click", skUndo);
+  for (const t of SK_TOOLS) {
+    sketchToolBtn[t].addEventListener("click", () => {
+      if (t === "crop") {
+        if (_skTool === "crop") { skCropLeave(false); return; }   // ⧉ again = never mind
+        skSetTool("crop"); skCropEnter(); return;
+      }
+      if (_skTool === "crop") skCropLeave(false);                 // any other tool cancels
+      skSetTool(t);
+      skCropHint();
+    });
+  }
+  document.getElementById("sketch-crop-ok").addEventListener("click", () => skCropLeave(true));
+  document.getElementById("sketch-crop-cancel").addEventListener("click", () => skCropLeave(false));
+  document.getElementById("sketch-colors").addEventListener("click", (e) => {
+    const sw = e.target.closest(".sk-sw");
+    if (!sw) return;
+    sketchInk = sw.dataset.color;
+    document.querySelectorAll("#sketch-colors .sk-sw").forEach(b => b.classList.toggle("on", b === sw));
+    // Picking a colour means "draw in this", so it takes you out of the eraser — but it
+    // leaves a SHAPE tool alone: "red rectangle" is one thought, not two.
+    if (_skTool === "eraser") skSetTool("pen");
+  });
+  window.addEventListener("resize", () => { if (sketchOpen()) skFit(); });
 
   // Tap = attach image. LONG-PRESS (>=500ms) = attach ANY file type. Decide on
   // pointerup (a real user gesture, so the file dialog isn't blocked) by how long
@@ -14934,11 +15516,23 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   // Same long-press mechanism as the Send button (proven to work here): a 500ms
   // timer started on pointerdown fires the "any file" picker; a plain tap (click,
   // with the long-press suppressed) opens the image picker.
-  let _upAnyMode = false, _upLpFired = false, _upLpTimer = null;
-  function openUploadPicker(anyType) {
+  let _upAnyMode = false, _upLpFired = false, _upLpTimer = null, _upEditMode = false;
+  // An image goes through the editor by DEFAULT now, however it arrived — picked, shot
+  // with the camera, dropped or pasted ("能否不是长按后才能跳进编辑 而是上传img 总是经过
+  // 这一步 包括拍照"). The editor is where you crop the half of the screenshot that is
+  // not the point and circle the thing that is, and having to know about a long-press
+  // meant it was never used for the picture you were already sending. The long-press
+  // menu keeps 「🖼 图片(直接传)」 for when there is nothing to fix.
+  function openUploadPicker(anyType, forEdit) {
     _upAnyMode = anyType;
+    _upEditMode = forEdit === undefined ? !anyType : !!forEdit;
     uploadInput.accept = anyType ? "" : "image/*";
     uploadInput.click();
+  }
+  // Dropped and pasted images take the same door. (A drop of several files, or of
+  // anything that is not an image, still goes straight up — see the change handler.)
+  function wantsEditor(files) {
+    return files && files.length === 1 && (files[0].type || "").startsWith("image/");
   }
   // Long-press opens a small MENU (a DOM node — timers can create it; unlike
   // input.click(), which iOS blocks outside a gesture). Tapping a menu item IS a
@@ -14946,9 +15540,14 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   function openUploadMenu() {
     const old = document.getElementById("upload-menu"); if (old) old.remove();
     const m = document.createElement("div"); m.id = "upload-menu"; m.className = "send-menu";
+    // 手绘 is here rather than on a button of its own ("现有的那个 link button, 长按后的
+    // bar 加这样的手绘button 比较好"): it is the third way to attach something, and the
+    // composer has no room it can take without making 📎 or the text box smaller. Tapping
+    // a menu item is a real gesture, which is why this menu exists at all — see above.
     const items = [
-      ["🖼 图片", () => openUploadPicker(false)],
+      ["🖼 图片(直接传,不编辑)", () => openUploadPicker(false, false)],
       ["📄 任意文件 ≤10MB", () => openUploadPicker(true)],
+      ["✏️ 手绘", () => openSketch()],
     ];
     for (const [label, fn] of items) {
       const b = document.createElement("button"); b.className = "send-menu-item"; b.textContent = label;
@@ -14975,11 +15574,21 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     openUploadPicker(false);
   });
   uploadInput.addEventListener("change", async (e) => {
-    if (e.target.files && e.target.files.length) {
-      await uploadFiles(e.target.files, _upAnyMode);
+    const files = e.target.files;
+    if (files && files.length) {
+      // Picked for editing: the first image goes to the pad and nothing is uploaded yet.
+      // Anything else (several files, a non-image) falls through to the normal path —
+      // "edit" is a thing you do to one picture, and silently dropping the rest would be
+      // worse than ignoring the request.
+      if (_upEditMode && wantsEditor(files)) {
+        openSketchWithImage(files[0]);
+      } else {
+        await uploadFiles(files, _upAnyMode);
+      }
       uploadInput.value = ""; // allow same file twice
     }
-    _upAnyMode = false; uploadInput.accept = "image/*";   // reset to default
+    _upAnyMode = false; _upEditMode = false;
+    uploadInput.accept = "image/*";                      // reset to default
   });
 
   // Drag-and-drop on the input area
@@ -14988,6 +15597,7 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   inputEl.addEventListener("drop", async (e) => {
     if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
       e.preventDefault();
+      if (wantsEditor(e.dataTransfer.files)) { openSketchWithImage(e.dataTransfer.files[0]); return; }
       await uploadFiles(e.dataTransfer.files);
     }
   });
@@ -15004,6 +15614,7 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     }
     if (files.length) {
       e.preventDefault();
+      if (wantsEditor(files)) { openSketchWithImage(files[0]); return; }
       await uploadFiles(files);
     }
   });
@@ -15012,8 +15623,122 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     hideAsksMenu();        // tapping ↑ with the list open means "just step", not both
     jumpUserRequest(-1);   // the same call the `u` key makes — one behaviour, one place
   });
+  // ---------- 🔗 the links you have actually clicked, in this session ----------
+  // The 🔗 popup beside a message lists what is IN that message; this lists what you
+  // OPENED, across the whole session — the report you keep going back to, the image you
+  // keep re-checking. Kept per session (a link is only "yours" in the conversation it
+  // came from), deduped by destination, newest first, eight of them, each with how many
+  // times you went there: the count is what tells "the one I keep opening" apart from
+  // "one I opened once by accident".
+  const RLINKS_MAX = 8;
+  const rlinksMenu = document.getElementById("rlinks-menu");
+  // Whichever session is on screen. A read-only view (#r=<sid>) is still a session you
+  // are reading, and a link you open from it is still that session's link — keying this
+  // on attachedSid alone would have quietly recorded nothing there.
+  const rlSid = () => attachedSid || READ_ONLY || "";
+  const rlinksKey = (sid) => "cc_web_rlinks_" + sid;
+  // The token is NOT stored with the href. It rotates, and a remembered link carrying a
+  // dead one would open an "Auth required" screen months later; it is put back at click
+  // time instead. (It also keeps the credential out of one more place on disk.)
+  const RL_FILE_PREFIX = "/api/fs/file?path=";
+  function rlStrip(href) {
+    try {
+      const u = new URL(href, location.origin);
+      if (u.origin === location.origin && u.pathname === "/api/fs/file") {
+        return RL_FILE_PREFIX + encodeURIComponent(u.searchParams.get("path") || "");
+      }
+      return u.href;
+    } catch { return href; }
+  }
+  const rlLive = (href) => (href.startsWith(RL_FILE_PREFIX) && authToken)
+    ? href + "&token=" + encodeURIComponent(authToken) : href;
+  // What to call it in the list. The ↗ badge's own text is "↗", which names nothing, so
+  // a file link is shown by its basename and a URL by host + the tail of its path.
+  function rlLabel(href, fallback) {
+    const t = (fallback || "").trim();
+    if (t && t !== "↗" && t.length > 1 && !/^https?:\/\//i.test(t)) return t;
+    try {
+      if (href.startsWith(RL_FILE_PREFIX)) {
+        const p = decodeURIComponent(href.slice(RL_FILE_PREFIX.length));
+        return p.split("/").filter(Boolean).pop() || p;
+      }
+      const u = new URL(href, location.origin);
+      const tail = u.pathname.split("/").filter(Boolean).pop() || "";
+      return u.host + (tail ? "/" + tail : u.pathname) + (u.search ? u.search : "");
+    } catch { return href; }
+  }
+  function rlLoad(sid) {
+    try { return JSON.parse(localStorage.getItem(rlinksKey(sid)) || "[]") || []; }
+    catch { return []; }
+  }
+  function rlSave(sid, list) {
+    try { localStorage.setItem(rlinksKey(sid), JSON.stringify(list.slice(0, RLINKS_MAX))); } catch {}
+  }
+  function noteLinkClick(href, label) {
+    const sid = rlSid();
+    if (!sid || !href) return;
+    const key = rlStrip(href);
+    if (!key || key.startsWith("javascript:") || /#$/.test(key)) return;
+    const list = rlLoad(sid);
+    const i = list.findIndex(r => r.href === key);
+    const rec = i >= 0 ? list.splice(i, 1)[0] : { href: key, label: "", n: 0 };
+    rec.n = (rec.n || 0) + 1;
+    rec.label = rlLabel(key, label) || rec.label;
+    rec.at = Date.now();
+    list.unshift(rec);                     // most recently opened first
+    rlSave(sid, list);
+    if (rlinksMenu.style.display !== "none") showRecentLinks();   // open → keep it true
+  }
+  // One listener for every link in the transcript and in the 🔗 popup — including the ↗
+  // badges, which are links too and are exactly the kind you re-open.
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest && e.target.closest("a[href]");
+    if (!a) return;
+    if (!a.closest("#main, #links-modal, #rlinks-menu")) return;
+    const raw = a.getAttribute("href") || "";
+    if (raw.startsWith("#")) return;       // in-page anchor, not a destination
+    noteLinkClick(a.href, a.textContent || a.title || "");
+  }, true);
+
+  const hideRecentLinks = () => { rlinksMenu.style.display = "none"; };
+  function showRecentLinks() {
+    const list = rlSid() ? rlLoad(rlSid()) : [];
+    rlinksMenu.innerHTML = "";
+    if (!list.length) {
+      const d = document.createElement("div"); d.className = "ask-empty";
+      d.textContent = rlSid() ? "这个 session 里还没点过链接"
+                              : "先进入一个 session";
+      rlinksMenu.appendChild(d);
+    }
+    list.forEach((r) => {
+      const row = document.createElement("a");
+      row.className = "ask-row";
+      row.href = rlLive(r.href);
+      row.target = "_blank"; row.rel = "noopener noreferrer";
+      row.title = decodeURIComponent(r.href.startsWith(RL_FILE_PREFIX)
+        ? r.href.slice(RL_FILE_PREFIX.length) : r.href);
+      const n = document.createElement("span"); n.className = "ask-n";
+      n.textContent = "×" + (r.n || 1);     // how often you went back to it
+      const t = document.createElement("span"); t.className = "ask-t";
+      t.textContent = r.label || r.href;
+      row.appendChild(n); row.appendChild(t);
+      rlinksMenu.appendChild(row);
+    });
+    rlinksMenu.style.display = "block";
+  }
+  document.getElementById("jump-links").addEventListener("click", (e) => {
+    e.stopPropagation();
+    hideAsksMenu();                        // two popups in one corner is one too many
+    if (rlinksMenu.style.display !== "none") hideRecentLinks(); else showRecentLinks();
+  });
+  document.addEventListener("click", (e) => {                 // outside click closes it
+    if (rlinksMenu.style.display !== "none" && !rlinksMenu.contains(e.target)
+        && e.target !== document.getElementById("jump-links")) hideRecentLinks();
+  });
+
   document.getElementById("jump-asks").addEventListener("click", (e) => {
     e.stopPropagation();
+    hideRecentLinks();
     if (asksMenu.style.display !== "none") hideAsksMenu(); else showAsksMenu();
   });
   document.addEventListener("click", (e) => {                 // outside click closes it
