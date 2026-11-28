@@ -174,6 +174,11 @@ def _load_conf() -> dict:
         # test_conf_keys.py now checks the whole documented surface, because the next key
         # added would have joined these two just as quietly.
         "snapshot_every_min": "",
+        # Session titles/summaries: minutes between background scans, 0 = OFF. Read on
+        # every loop, so turning it off (or back on) needs no restart. It is the only
+        # feature here that spends tokens with nobody waiting for the answer, which is
+        # exactly the thing to be able to switch off while watching a usage graph.
+        "summary_every_min": "",
         # `#1234` in a message, turned into a link. The template says where it points —
         # `{#N}` is where the number goes:
         #     issue_link=https://github.com/acme/widgets/pull/{#N}
@@ -181,6 +186,12 @@ def _load_conf() -> dict:
         # when the number means nothing in particular. Which tracker, which repo, and
         # whether this host has one at all is local knowledge, so it lives in the conf.
         "issue_link": "",
+        # A shell-style env file to take the LLM credential from, instead of repeating
+        # it here: `llm_env_file=~/.config/llm/anthropic.env`. Its ANTHROPIC_API_KEY (or
+        # UPSTREAM_KEY) becomes api_key and its UPSTREAM_BASE the api_base, so the key
+        # that pays for this box's calls lives in exactly one file — the same one
+        # pocketchat reads through systemd's EnvironmentFile=.
+        "llm_env_file": "",
     }
     try:
         for line in CONF_PATH.read_text(encoding="utf-8").splitlines():
@@ -1195,9 +1206,45 @@ def score_screen(screen_text: str, fingerprints: list[tuple[str, float]]) -> tup
 
 # ---------- LLM-assisted candidate picking ----------
 
+def _read_env_file(path: str) -> dict:
+    """KEY=value lines from a shell-style env file, or {}. Used to share one secret
+    between programs instead of copying it: the key that pays for this box's LLM calls
+    lives in ~/.config/llm/anthropic.env, which pocketchat already reads through
+    systemd's EnvironmentFile=. Two copies of a credential means two places to rotate
+    it and one of them will be missed."""
+    out = {}
+    try:
+        for line in Path(path).expanduser().read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            out[k.strip()] = v.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return out
+
+
 def _load_llm_conf() -> dict:
-    """Re-read the conf so api key/model can be edited without restart."""
-    return _load_conf()
+    """Re-read the conf so api key/model can be edited without restart.
+
+    `llm_env_file=` points at a shared env file (see _read_env_file): its
+    ANTHROPIC_API_KEY becomes the api_key and, unless the conf says otherwise, the
+    api_base becomes https://api.anthropic.com. The conf still wins where it is
+    explicit — a host that wants its local proxy keeps saying so."""
+    cfg = _load_conf()
+    envf = (cfg.get("llm_env_file") or "").strip()
+    if envf:
+        env = _read_env_file(envf)
+        key = env.get("ANTHROPIC_API_KEY") or env.get("UPSTREAM_KEY") or ""
+        if key:
+            # The file WINS over api_key/api_base in the conf. Naming it is an explicit
+            # choice ("take the credential from there"), and the conf lines it displaces
+            # are the stale ones it was named to replace — a host that wants its local
+            # proxy simply does not set llm_env_file.
+            cfg = dict(cfg, api_key=key,
+                       api_base=(env.get("UPSTREAM_BASE") or "https://api.anthropic.com"))
+    return cfg
 
 
 def _longest_common_substring_len(a: str, b: str) -> int:
@@ -1258,14 +1305,86 @@ def _llm_err_detail(e) -> str:
     return f"{code} {msg}".strip() if code else msg
 
 
-def _llm_http_post(url: str, headers: dict, body: dict, timeout: float) -> str:
+_ANTHROPIC_HOSTS = ("api.anthropic.com",)
+
+
+def _is_anthropic(url: str) -> bool:
+    return any(h in (url or "") for h in _ANTHROPIC_HOSTS)
+
+
+def _to_anthropic(url: str, headers: dict, body: dict) -> tuple:
+    """Same request, Anthropic's shape. Done HERE rather than at the six call sites: a
+    translation in the transport cannot be forgotten by the seventh.
+
+    The differences are small and all mechanical — /v1/messages instead of
+    /v1/chat/completions, `x-api-key` + `anthropic-version` instead of a bearer token,
+    the system prompt as a TOP-LEVEL field rather than a message, and max_tokens
+    required."""
+    u = url.replace("/v1/chat/completions", "/v1/messages")
+    key = ""
+    for k, v in list(headers.items()):
+        if k.lower() == "authorization":
+            key = str(v).split(None, 1)[-1]
+    h = {k: v for k, v in headers.items() if k.lower() != "authorization"}
+    h["x-api-key"] = key
+    h["anthropic-version"] = "2023-06-01"
+    msgs, system = [], []
+    for m in (body.get("messages") or []):
+        if m.get("role") == "system":
+            system.append(str(m.get("content") or ""))
+        else:
+            msgs.append({"role": m.get("role") or "user", "content": m.get("content")})
+    b = {"model": body.get("model"), "messages": msgs,
+         "max_tokens": int(body.get("max_tokens") or 1024)}
+    if system:
+        b["system"] = "\n\n".join(system)
+    if body.get("temperature") is not None:
+        b["temperature"] = body["temperature"]
+    return u, h, b
+
+
+def _from_anthropic(raw: str) -> str:
+    """…and its answer in the shape every caller already parses (choices[0].message)."""
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        return raw
+    if "choices" in d:
+        return raw                      # already OpenAI-shaped (a proxy answered)
+    text = "".join(p.get("text") or "" for p in (d.get("content") or [])
+                   if isinstance(p, dict) and p.get("type") == "text")
+    return json.dumps({"choices": [{"message": {"role": "assistant", "content": text}}],
+                       "model": d.get("model"), "usage": d.get("usage")})
+
+
+def _llm_http_post(url: str, headers: dict, body: dict, timeout: float,
+                   feature: str = "") -> str:
+    anthropic = _is_anthropic(url)
+    if anthropic:
+        url, headers, body = _to_anthropic(url, headers, body)
     req = urllib.request.Request(
         url, data=json.dumps(body).encode("utf-8"),
         headers=headers, method="POST",
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.read().decode("utf-8", errors="replace")
+            out = resp.read().decode("utf-8", errors="replace")
+            if anthropic:
+                out = _from_anthropic(out)
+            # What it cost, every time. The question "which feature is burning the
+            # tokens" was unanswerable from this side: nothing was logged unless a call
+            # FAILED, so a loop regenerating the same summaries every ten minutes looked
+            # exactly like silence. `feature` is set by the callers that matter.
+            try:
+                u = (json.loads(out).get("usage") or {})
+                if u:
+                    log.info("llm %s model=%s in=%s out=%s",
+                             feature or "?", body.get("model"),
+                             u.get("input_tokens") or u.get("prompt_tokens"),
+                             u.get("output_tokens") or u.get("completion_tokens"))
+            except Exception:
+                pass
+            return out
     except urllib.error.HTTPError as e:
         # Logged HERE so every caller gets it (grammar, polish, summaries, whip) and the
         # model name comes along — "model X is not available" is the other half of the
@@ -1475,7 +1594,7 @@ async def llm_pick_candidate(jsonl_path: Path, scored: list[dict]) -> dict:
     }
     try:
         raw = await asyncio.wait_for(
-            asyncio.to_thread(_llm_http_post, url, headers, body, 30.0),
+            asyncio.to_thread(_llm_http_post, url, headers, body, 30.0, "attach-pick"),
             timeout=35.0,
         )
     except (urllib.error.URLError, asyncio.TimeoutError, OSError, ValueError) as e:
@@ -3884,7 +4003,7 @@ def _summary_generate(exs: list[dict]) -> Optional[dict]:
                          {"role": "user", "content": user}],
             "max_tokens": 260, "temperature": 0}
     try:
-        data = json.loads(_llm_http_post(url, headers, body, 60.0))
+        data = json.loads(_llm_http_post(url, headers, body, 60.0, feature="summary"))
         out = (data["choices"][0]["message"]["content"] or "").strip()
     except Exception as e:
         log.info("summary llm failed: %s", e)
@@ -3906,10 +4025,24 @@ def _cosine(a: list[float], b: list[float]) -> float:
     return s / (math.sqrt(na) * math.sqrt(nb))
 
 
+_EMBED_OFF_SAID = False
+
+
 def _embed(texts: list[str]) -> Optional[list[list[float]]]:
     """Embed `texts` via the litellm proxy. Returns one vector per input (in
-    order), floats rounded to keep the JSON store compact. None on failure."""
+    order), floats rounded to keep the JSON store compact. None on failure.
+
+    Anthropic has no embeddings endpoint, so on a host pointed straight at it this
+    returns None — which the caller already treats as "no vectors", degrading the
+    similar-sessions ranking rather than breaking anything."""
     cfg = _load_llm_conf()
+    if _is_anthropic(cfg.get("api_base") or ""):
+        global _EMBED_OFF_SAID
+        if not _EMBED_OFF_SAID:
+            _EMBED_OFF_SAID = True
+            log.info("embeddings off: %s has no /v1/embeddings (similar-session ranking "
+                     "falls back to titles)", cfg.get("api_base"))
+        return None
     api_base = (cfg.get("api_base") or "").rstrip("/")
     api_key = cfg.get("api_key") or ""
     if not api_base or not texts:
@@ -3956,9 +4089,15 @@ def _summary_scan_once() -> None:
             idle_need = SUMMARY_IDLE_SEC if ent else SUMMARY_FIRST_IDLE_SEC
             if now - st.st_mtime <= idle_need:
                 continue
-            # Backfill: an old entry missing embeddings should regenerate even if
-            # the file is unchanged.
-            missing_emb = bool(ent) and "summary_emb" not in ent
+            # Backfill: an old entry missing embeddings should regenerate even if the
+            # file is unchanged — but ONLY where embeddings are obtainable. Pointed at
+            # Anthropic there is no embeddings endpoint, so the vector could never be
+            # stored, every entry looked "behind" for ever, and the scan regenerated the
+            # same summaries every 10 minutes: 25 sessions × 33 rounds of transcript an
+            # hour, for a backfill that cannot complete. (Usage jumped the day this host
+            # moved to the native API — same day, same cause.)
+            missing_emb = (bool(ent) and "summary_emb" not in ent
+                           and not _is_anthropic(_load_llm_conf().get("api_base") or ""))
             if ent and ent.get("size") == st.st_size and not missing_emb:
                 continue
             ctx = extract_recent_context_ht(jl, n_exchanges=0,
@@ -3998,14 +4137,35 @@ def _summary_scan_once() -> None:
             _time.sleep(1.0)   # gentle pacing between LLM calls
 
 
+def _summary_every_sec() -> float:
+    """Seconds between scans, from the conf; 0 disables them. Re-read each loop so the
+    switch takes effect without a restart."""
+    raw = (_load_conf().get("summary_every_min") or "").strip()
+    if raw == "":
+        return float(SUMMARY_SCAN_INTERVAL_SEC)
+    try:
+        return max(0.0, float(raw) * 60.0)
+    except ValueError:
+        return float(SUMMARY_SCAN_INTERVAL_SEC)
+
+
 def _summary_worker() -> None:
     _time.sleep(20)   # let startup settle before the first sweep
+    said_off = False
     while True:
+        every = _summary_every_sec()
+        if every <= 0:
+            if not said_off:
+                said_off = True
+                log.info("session summaries: OFF (summary_every_min=0)")
+            _time.sleep(60)          # cheap poll, so turning it back on is immediate
+            continue
+        said_off = False
         try:
             _summary_scan_once()
         except Exception as e:
             log.warning("summary scan error: %s", e)
-        _time.sleep(SUMMARY_SCAN_INTERVAL_SEC)
+        _time.sleep(every)
 
 
 # ---------- API-error auto-continue ----------
@@ -4494,10 +4654,12 @@ def _whip_llm(model: str, system: str, user: str, max_tokens: int) -> str:
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": user}]}
     try:
-        data = json.loads(_llm_http_post(f"{base}/v1/chat/completions", headers, body, 60.0))
+        data = json.loads(_llm_http_post(f"{base}/v1/chat/completions", headers, body, 60.0,
+                                         feature="whip"))
     except Exception:
         _time.sleep(2)             # measured: the local proxy 401s now and then
-        data = json.loads(_llm_http_post(f"{base}/v1/chat/completions", headers, body, 60.0))
+        data = json.loads(_llm_http_post(f"{base}/v1/chat/completions", headers, body, 60.0,
+                                         feature="whip"))
     return (data["choices"][0]["message"]["content"] or "").strip()
 
 
@@ -9387,7 +9549,8 @@ async def post_polish(payload: PolishPayload):
                          {"role": "user", "content": user_msg}],
             "temperature": 0.2 if payload.conservative else 0.4, "max_tokens": 2000}
     try:
-        data = json.loads(await asyncio.to_thread(_llm_http_post, url, headers, body, 60.0))
+        data = json.loads(await asyncio.to_thread(_llm_http_post, url, headers, body, 60.0,
+                                                  "polish"))
         out = (data["choices"][0]["message"]["content"] or "").strip()
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"LLM failed: {e}")
@@ -9498,7 +9661,8 @@ async def post_grammar(payload: GrammarPayload):
                          {"role": "user", "content": user_msg}],
             "temperature": 0.2, "max_tokens": 1024}
     try:
-        data = json.loads(await asyncio.to_thread(_llm_http_post, url, headers, body, 30.0))
+        data = json.loads(await asyncio.to_thread(_llm_http_post, url, headers, body, 30.0,
+                                                  "grammar"))
         out = (data["choices"][0]["message"]["content"] or "").strip()
     except Exception as e:
         # Best-effort: don't fail the request, but don't pretend the text passed. The
