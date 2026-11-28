@@ -73,12 +73,65 @@ check("a trailing full stop is punctuation, not the file",
       eq(P("见 /tmp/a/b.txt."), ["/tmp/a/b.txt"]), JSON.stringify(P("见 /tmp/a/b.txt.")));
 check("the same path twice is one row", eq(P("/a/b.md 和 /a/b.md"), ["/a/b.md"]));
 
+console.log("=== a path with no root at all ===");
+// Reported: "相对路径, 为什么不再弄角标" — `dbg/aug2_sheet.png` in an answer was not read
+// as a path at all, because every form the matcher knew had an anchor (/ or ~/ or ./).
+// What makes it openable is the session's working directory: 相对路径 = working dir +
+// 相对路径. So it is matched here and joined at use.
+check("a bare relative path is found",
+      eq(P("图在 dbg/aug2_sheet.png。"), ["dbg/aug2_sheet.png"]),
+      JSON.stringify(P("图在 dbg/aug2_sheet.png。")));
+check("...with Chinese right up against it, the prose is not eaten into it",
+      eq(P("图在dbg/aug2_sheet.png,右边"), ["dbg/aug2_sheet.png"]),
+      JSON.stringify(P("图在dbg/aug2_sheet.png,右边")));
+check("...and a dotfile directory is a first segment too",
+      eq(P(".github/workflows/ci.yml"), [".github/workflows/ci.yml"]),
+      JSON.stringify(P(".github/workflows/ci.yml")));
+check("...and a Chinese FILE name under an ascii dir is fine",
+      eq(P("dbg/卡片.png"), ["dbg/卡片.png"]), JSON.stringify(P("dbg/卡片.png")));
+// `a/b` is also how people write prose. Each of these would otherwise be a row in the
+// popup and an arrow onto a 404.
+check("a date is not a file", eq(P("交付 11/26.2024 前"), []), JSON.stringify(P("交付 11/26.2024 前")));
+check("...nor a version or a fraction",
+      eq(P("1/2.5 of them"), []) && eq(P("v1.2/x.md"), []),
+      JSON.stringify(P("1/2.5 of them")) + JSON.stringify(P("v1.2/x.md")));
+check("...nor a hostname written without a scheme",
+      eq(P("see example.com/a.html"), []) && eq(P("203.0.113.5/x.png"), []),
+      JSON.stringify(P("see example.com/a.html")) + JSON.stringify(P("203.0.113.5/x.png")));
+check("...nor a relative DIRECTORY, which has nothing to open",
+      eq(P("放在 dbg/ 里"), []), JSON.stringify(P("放在 dbg/ 里")));
+// A relative path whose first segment is Chinese is given up on deliberately: \p{L}
+// covers CJK, so allowing it made "图在dbg/x.png" match from the 图. Written with the
+// ./ that says "path" out loud, it still works.
+check("a Chinese first segment needs the ./ prefix",
+      eq(P("文档/图片.png"), []) && eq(P("./文档/图片.png"), ["./文档/图片.png"]),
+      JSON.stringify(P("文档/图片.png")) + JSON.stringify(P("./文档/图片.png")));
+
 console.log("=== URLs are still URLs, and are not re-read as paths ===");
 check("a url is found whole",
       eq(U("see https://x.com/a/b?q=1 here"), ["https://x.com/a/b?q=1"]),
       JSON.stringify(U("see https://x.com/a/b?q=1 here")));
 check("...and its path part is not ALSO listed as a local file",
       eq(P("see https://x.com/a/b here"), []), JSON.stringify(P("see https://x.com/a/b here")));
+
+console.log("=== Chinese inside a url, which is not the sentence ===");
+// The popup reads the same pattern as the link, so the value case lands here too:
+// http://host:8000/radknn?r=水&v=reg is ONE url, not a url plus some prose.
+check("a CJK query value is part of the url",
+      eq(U("页面:http://203.0.113.9:8000/radknn?r=水&v=reg"),
+         ["http://203.0.113.9:8000/radknn?r=水&v=reg"]),
+      JSON.stringify(U("页面:http://203.0.113.9:8000/radknn?r=水&v=reg")));
+check("...while a Chinese sentence after the url still is not",
+      eq(U("开 http://h/q?r=水。然后呢"), ["http://h/q?r=水"]),
+      JSON.stringify(U("开 http://h/q?r=水。然后呢")));
+check("...and a comma inside a value survives",
+      eq(U("http://h/m?coords=31.2,121.4&z=5"), ["http://h/m?coords=31.2,121.4&z=5"]),
+      JSON.stringify(U("http://h/m?coords=31.2,121.4&z=5")));
+// A url in a Chinese path is still given up on (see URL_HOSTPATH) — pinned so the
+// trade-off is visible rather than discovered.
+check("an unencoded CJK PATH still stops at the Chinese",
+      eq(U("https://zh.wikipedia.org/wiki/中文"), ["https://zh.wikipedia.org/wiki/"]),
+      JSON.stringify(U("https://zh.wikipedia.org/wiki/中文")));
 
 console.log(_fails.length ? "\nFAILED: " + _fails.join(", ") : "\nall pass");
 process.exit(_fails.length ? 1 : 0);
@@ -124,10 +177,14 @@ def main():
     if not node:
         print("SKIP (behaviour): needs node"); return 1 if _fails else 0
     src = open(INDEX, encoding="utf-8").read()
-    # extractLinks shares its path pattern with the ↗ badge in a message, so the
-    # constants come along — one reading of "what is a path", not two.
+    # extractLinks shares its path pattern with the ↗ badge in a message, and its URL
+    # pattern with the linkifier that turns a bare URL into a link, so both constants
+    # come along — one reading of "what is a path" and one of "where does a URL end",
+    # not two of each. (They WERE two: this popup stopped at 「，」 and the link in the
+    # same message did not, so one message showed two different URLs.)
     parts = []
-    for pat, what in ((r'\n  (const PATH_SEG = .*?\+ "\)\+\\\\/\?\)";)\n', "PATH_PATTERN"),
+    for pat, what in ((r'\n  (const URL_HOSTPATH = .*?const URL_RE_SRC = .*?;\n)', "URL_PATTERN"),
+                      (r'\n  (const PATH_SEG = .*?const PATH_LINE_RE = [^\n]*\n)', "PATH_PATTERN"),
                       (r"\n  (function extractLinks\(text\) \{.*?\n  \})\n", "extractLinks")):
         m = re.search(pat, src, re.S)
         if not m:

@@ -305,7 +305,27 @@ body {
   // app's scope; without it here the whole function threw a ReferenceError, the throw
   // landed in a promise nobody awaited (so window.onerror saw nothing either), and the
   // md view was simply blank while raw — which does not go through it — was fine.
-  const URL_RE = /(https?:\/\/[^\s<>"'）)\]]+)/g;
+  //
+  // Identical to index.html's definitions, where the reasoning lives — a URL ends at the
+  // first CJK character, except inside a query VALUE (?r=水&v=reg). The two copies are
+  // pinned character-for-character by tests/test_msg_links.py.
+  const URL_HOSTPATH = "[^?\\s<>\"'`*()\\[\\]{}|…\\u2e80-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef]";
+  // Same, plus the CJK letters — 2E80–9FFF minus the punctuation block at 3000–303F
+  // (。、「」〈〉…), and minus `&`, which separates one pair from the next.
+  const URL_VALUE = "[^&,\\s<>\"'`*()\\[\\]{}|…\\u3000-\\u303f\\uff00-\\uffef]";
+  // A comma is legal in a value (?coords=31.2,121.4), but a comma followed by Chinese is
+  // a Chinese sentence resuming — the same judgement the host+path half makes one level
+  // up, and the form the very first report took. So: commas yes, commas-before-CJK no.
+  const URL_VALUE_RUN = "(?:" + URL_VALUE
+                      + "|,(?![\\u2e80-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef]))*";
+  // The key excludes `=` — without that, a greedy key eats the `=` itself and the value
+  // half matches empty, which is EXACTLY the reported bug wearing a different hat
+  // (`?r=` matched, 水 left outside).
+  const URL_KEY = "[^=&?\\s<>\"'`*()\\[\\]{}|…\\u2e80-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef]";
+  const URL_PAIR = URL_KEY + "*(?:=" + URL_VALUE_RUN + ")?";
+  const URL_RE_SRC = "https?:\\/\\/" + URL_HOSTPATH + "+"
+                   + "(?:\\?" + URL_PAIR + "(?:&" + URL_PAIR + ")*)?";
+  const URL_RE = new RegExp("(" + URL_RE_SRC + ")", "g");
   if (window.ccUseMathExtension && typeof marked !== "undefined") window.ccUseMathExtension(marked);
   const _escHtml = (s) => String(s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -378,9 +398,12 @@ body {
       const frag = document.createDocumentFragment();
       for (const p of parts) {
         if (/^https?:\/\//.test(p)) {
+          // A URL at the end of a sentence keeps the full stop out of the href.
+          const tail = (p.match(/[.,]+$/) || [""])[0], href = p.slice(0, p.length - tail.length);
           const a = document.createElement("a");
-          a.href = p; a.target = "_blank"; a.rel = "noopener noreferrer";
-          a.textContent = p; frag.appendChild(a);
+          a.href = href; a.target = "_blank"; a.rel = "noopener noreferrer";
+          a.textContent = href; frag.appendChild(a);
+          if (tail) frag.appendChild(document.createTextNode(tail));
         } else if (p) {
           frag.appendChild(document.createTextNode(p));
         }

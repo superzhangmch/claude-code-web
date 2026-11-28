@@ -1128,6 +1128,10 @@ body.light .msg.system.stack-tool { background: var(--panel2); }
 .msg .markdown a.path-sup {
   font-size: .72em; vertical-align: super; text-decoration: none;
   opacity: .62; padding: 0 3px; margin-left: 1px;
+  /* Not part of the text. Inside a fenced list of paths the arrow sits ON the line, so
+     without this a drag-select over the block puts "↗" in the clipboard after every
+     path — the one thing this feature must not do to a path you are about to paste. */
+  user-select: none; -webkit-user-select: none;
 }
 .msg .markdown a.path-sup:hover { opacity: 1; }
 body.pure .msg .markdown a.path-sup { opacity: 1; }   /* e-ink: no faint anything */
@@ -4001,7 +4005,45 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   document.getElementById("picker-latex").addEventListener("click", toggleLatexAuto);
   applyLatexAuto();
 
-  const URL_RE = /(https?:\/\/[^\s<>"'）)\]]+)/g;
+  // Where a URL ENDS. One definition, because there were two: this one (the linkifier
+  // that turns a bare URL in a message into an <a>) stopped only at whitespace and a few
+  // brackets, while extractLinks — the 🔗 popup — already excluded CJK punctuation. So
+  // the popup listed "…/evm.html" and the clickable link in the SAME message was
+  // "…/evm.html，页面返回", carrying the rest of the sentence into the href.
+  //
+  // The rule is "a URL ends at the first CJK character": Chinese writing puts no space
+  // before 「，。、」, so whitespace is not a word boundary in a Chinese sentence, and a
+  // class listing punctuation one mark at a time keeps missing one (the report that
+  // started this used a HALF-width comma followed by Chinese). The cost is that an
+  // unencoded CJK path — https://…/wiki/中文 — linkifies only up to the Chinese; pasted
+  // URLs are percent-encoded, and swallowing a sentence is the louder failure.
+  //
+  // What must stay IN: `:` for the port, `&` and `=` and `#` for the query, `;` and `!`
+  // and `,` which all occur mid-path. Trailing `.`/`,` are trimmed at use.
+  //
+  // …except in a QUERY VALUE, where Chinese is the value and not the sentence:
+  // http://host:8000/radknn?r=水&v=reg stopped dead at "r=" and left "水&v=reg" as prose,
+  // which is a broken link that LOOKS whole. 汉字如果在=后面, 就是 url 的一部分 — so the
+  // URL is matched in two parts: a host+path that ends at the first CJK character, then
+  // an optional query whose VALUES may carry it. CJK punctuation stays excluded even
+  // there, so "?r=水。然后" still ends at 。 — a value is a word, not a sentence.
+  const URL_HOSTPATH = "[^?\\s<>\"'`*()\\[\\]{}|…\\u2e80-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef]";
+  // Same, plus the CJK letters — 2E80–9FFF minus the punctuation block at 3000–303F
+  // (。、「」〈〉…), and minus `&`, which separates one pair from the next.
+  const URL_VALUE = "[^&,\\s<>\"'`*()\\[\\]{}|…\\u3000-\\u303f\\uff00-\\uffef]";
+  // A comma is legal in a value (?coords=31.2,121.4), but a comma followed by Chinese is
+  // a Chinese sentence resuming — the same judgement the host+path half makes one level
+  // up, and the form the very first report took. So: commas yes, commas-before-CJK no.
+  const URL_VALUE_RUN = "(?:" + URL_VALUE
+                      + "|,(?![\\u2e80-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef]))*";
+  // The key excludes `=` — without that, a greedy key eats the `=` itself and the value
+  // half matches empty, which is EXACTLY the reported bug wearing a different hat
+  // (`?r=` matched, 水 left outside).
+  const URL_KEY = "[^=&?\\s<>\"'`*()\\[\\]{}|…\\u2e80-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef]";
+  const URL_PAIR = URL_KEY + "*(?:=" + URL_VALUE_RUN + ")?";
+  const URL_RE_SRC = "https?:\\/\\/" + URL_HOSTPATH + "+"
+                   + "(?:\\?" + URL_PAIR + "(?:&" + URL_PAIR + ")*)?";
+  const URL_RE = new RegExp("(" + URL_RE_SRC + ")", "g");
   // One-time, visible complaint when the markdown renderer is absent. A missing
   // vendored file is a deploy bug, and the old behaviour (render the source text)
   // made it look like the server was sending garbage.
@@ -4160,9 +4202,12 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
       const frag = document.createDocumentFragment();
       for (const p of parts) {
         if (/^https?:\/\//.test(p)) {
+          // A URL at the end of a sentence keeps the full stop out of the href.
+          const tail = (p.match(/[.,]+$/) || [""])[0], href = p.slice(0, p.length - tail.length);
           const a = document.createElement("a");
-          a.href = p; a.target = "_blank"; a.rel = "noopener noreferrer";
-          a.textContent = p; frag.appendChild(a);
+          a.href = href; a.target = "_blank"; a.rel = "noopener noreferrer";
+          a.textContent = href; frag.appendChild(a);
+          if (tail) frag.appendChild(document.createTextNode(tail));
         } else if (p) {
           frag.appendChild(document.createTextNode(p));
         }
@@ -10640,7 +10685,7 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     const urls = [], paths = [], seen = new Set();
     // Exclude markdown delimiters (` * ( ) [ ] { } | and CJK punctuation) so a URL
     // inside `code`/**bold**/(parens) isn't swallowed with its trailing junk.
-    const URLM = /https?:\/\/[^\s<>"'`*()（）\[\]{}，。、|]+/g;
+    const URLM = new RegExp(URL_RE_SRC, "g");   // the one definition — see URL_HOSTPATH
     let m;
     while ((m = URLM.exec(t))) {
       const u = m[0].replace(/[`*"'.,;:)\]}>]+$/, "");
@@ -10671,14 +10716,54 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   // a path in a message marks the same matches in place. Two readings of "what counts as
   // a path" would drift, and the one that drifted would be the one you clicked.
   const PATH_SEG = "[\\p{L}\\p{N}_.\\-+@%#]+";
-  const PATH_PATTERN =
-    "(^|[\\s\"'`(\\[{<>,;:，。、（）【】「」])" +
-    "((?:~\\/|\\.{1,2}\\/)" + PATH_SEG + "(?:\\/" + PATH_SEG + ")*\\/?" +
-    "|\\/" + PATH_SEG + "(?:\\/" + PATH_SEG + ")+\\/?)";
+  // A path with no anchor at all — "图在 dbg/aug2_sheet.png。" — was not read as a path,
+  // so it got neither an arrow nor a row in the popup. What makes it openable is the
+  // session's working directory: 相对路径 = working dir + 相对路径. Matched here,
+  // JOINED at use (absPathFor), because the string alone cannot say where it starts.
+  //
+  // Stricter than the rooted forms, because `a/b` is also how people write "and/or",
+  // "N/A" and "11/26". Three conditions, each of them one false positive someone would
+  // otherwise have to look at:
+  //   * at least one slash, and a last segment with a real extension — a letter first,
+  //     so a date (11/26.2024) and a version (1/2.5) are not files;
+  //   * the first segment carries no interior dot, so example.com/a.html and
+  //     203.0.113.5/x.png stay hostnames (a leading dot is fine: .github/workflows/ci.yml);
+  //   * it still needs the boundary below, so the "/or" in "and/or" cannot start one.
+  //
+  // That first segment is ASCII, unlike every other segment: \p{L} covers CJK, so
+  // "图在dbg/aug2_sheet.png" (no space, as Chinese is written) matched from the 图 and
+  // produced a path that cannot exist. A missing arrow is nothing; an arrow on a wrong
+  // path is a 404 and a wrong row in the popup. A relative path that really does begin
+  // with a Chinese segment keeps working written as ./文档/图片.png — the prefix is
+  // exactly the thing that says "this is a path" out loud.
+  const PATH_REL = "\\.?[A-Za-z0-9_\\-+@%#]+(?:\\/" + PATH_SEG + ")*"
+                 + "\\/" + PATH_SEG + "\\.[\\p{L}][\\p{L}\\p{N}]{0,7}";
+  // The boundary stands in for a lookbehind (iOS Safari only got those in 16.4). CJK is
+  // in it because Chinese writing puts no space before or after a quoted path — "图在
+  // dbg/x.png。" has one here and not always.
+  const PATH_BOUND = "(^|[\\s\"'`(\\[{<>,;:\\u2e80-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef])";
+  const PATH_BODY =
+    "(?:~\\/|\\.{1,2}\\/)" + PATH_SEG + "(?:\\/" + PATH_SEG + ")*\\/?" +
+    "|\\/" + PATH_SEG + "(?:\\/" + PATH_SEG + ")+\\/?" +
+    "|" + PATH_REL;
+  const PATH_PATTERN = PATH_BOUND + "(" + PATH_BODY + ")";
+  // The same thing anchored: a line that is NOTHING BUT a path. Used to tell a pasted
+  // list of paths from a diff — see preIsPathList.
+  const PATH_LINE_RE = new RegExp("^(?:" + PATH_BODY + ")$", "u");
   // Something with an extension, i.e. a FILE. A directory has nothing to hand to the
   // browser, and /api/fs/file would answer 403 — a badge that only ever fails is worse
   // than no badge.
   const PATH_FILE_RE = /\.[\p{L}\p{N}]{1,8}$/u;
+  // The other half of matching a relative path: what to open. A relative path handed to
+  // the server resolves against the SERVER process's cwd — wherever uvicorn happened to
+  // be started — which is not where the session is, so the join has to happen here.
+  // Empty when the session's cwd is not known yet; the caller then leaves the path alone
+  // rather than putting an arrow on a guaranteed 404.
+  function absPathFor(p) {
+    if (p.startsWith("/") || p.startsWith("~")) return p;
+    const cwd = _sessionCwd().replace(/\/+$/, "");
+    return cwd ? cwd + "/" + p.replace(/^\.\//, "") : "";
+  }
 
   // ---------- ↗ beside a path or an unlinked URL ----------
   // The paths in an answer are the thing you want next, and until now getting to one
@@ -10702,15 +10787,33 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     a.title = title;
     return a;
   }
+  // A fenced block is skipped because a diff or a script mentions twenty paths in
+  // passing. A block that IS a list of paths is the opposite case — every line is a
+  // destination, and 「放到这个里面的, 就没法有角标了」 — so it is let through. The test
+  // is the strict one: EVERY non-blank line is a path and nothing else, no prose, no
+  // `$ ` prompt, no +/- diff marker, no line numbers. A log, a diff and a script all
+  // fail it on their first line, so nothing has to guess what kind of block this is.
+  // Capped, because a 200-line manifest is a wall of arrows, not a list you act on.
+  const PRE_LIST_MAX = 40;
+  const _preIsList = new WeakMap();
+  function preIsPathList(pre) {
+    if (_preIsList.has(pre)) return _preIsList.get(pre);
+    const lines = (pre.textContent || "").split("\n").map(s => s.trim()).filter(Boolean);
+    const ok = lines.length > 0 && lines.length <= PRE_LIST_MAX
+               && lines.every(l => PATH_LINE_RE.test(l) && PATH_FILE_RE.test(l));
+    _preIsList.set(pre, ok);
+    return ok;
+  }
   function markPathLinks(root) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
         if (!node.nodeValue || node.nodeValue.indexOf("/") < 0) return NodeFilter.FILTER_REJECT;
         const p = node.parentElement;
         // Inline `code` is where paths USUALLY are, so that one is included. Not inside
-        // a link (it already goes somewhere), and not inside a fenced block — a diff or
-        // a script can mention twenty paths, and twenty arrows is not a feature.
-        if (!p || p.closest("a") || p.closest("pre")) return NodeFilter.FILTER_REJECT;
+        // a link (it already goes somewhere).
+        if (!p || p.closest("a")) return NodeFilter.FILTER_REJECT;
+        const pre = p.closest("pre");
+        if (pre) return preIsPathList(pre) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
         return NodeFilter.FILTER_ACCEPT;
       },
     });
@@ -10721,7 +10824,10 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     for (const node of targets) {
       const s = node.nodeValue;
       const code = node.parentElement;
-      const endOfCode = code && code.tagName === "CODE" && node === code.lastChild;
+      // Only for an INLINE `code`. In a fenced block the <code> wraps every line, so
+      // moving the last line's arrow after it would park it below the whole block.
+      const endOfCode = code && code.tagName === "CODE" && node === code.lastChild
+                        && !code.closest("pre");
       // Both kinds of destination, in the order they appear in the sentence. A URL
       // reached here only because nothing linkified it — the URL pass above skips
       // `code`, and in prose these text nodes are inside an <a> and never offered to
@@ -10743,8 +10849,12 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
           // `/a/b` inside `https://host/a/b` is not a local file — the URL already
           // claimed those characters.
           if (hits.some(h => start >= h.start && start < h.end)) continue;
+          // `dbg/aug2_sheet.png` and `./out.md` only mean something joined to the
+          // session's working directory. Unknown cwd → no arrow (see absPathFor).
+          const abs = absPathFor(p);
+          if (!abs) continue;
           hits.push({ start, end: start + m[2].length,
-                      badge: () => mkPathBadge(fsFileUrl(p), "直接打开:" + p) });
+                      badge: () => mkPathBadge(fsFileUrl(abs), "直接打开:" + abs) });
         }
       }
       if (!hits.length) continue;
@@ -10806,12 +10916,16 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     const cwd = _sessionCwd().replace(/\/+$/, "");
     const key = cwd + " " + p;
     if (_fsResolved.has(key)) return _fsResolved.get(key);
-    const cands = [p];
+    // A path with no root — `dbg/aug2_sheet.png` — has only ONE reading, and it is not
+    // the bare string: that would resolve against the server process's cwd. So it is not
+    // even probed; only the cwd-joined form is.
+    const cands = (p.startsWith("/") || p.startsWith("~")) ? [p] : [];
     // The second reading: the same string taken as relative to the session's cwd. Not
     // tried for `~/...` — that one is already rooted (at the SERVER's home, which is
     // where expanduser() takes it), so `<cwd>/~/x` is a guess that can only 404.
     if (cwd && p !== cwd && !p.startsWith("~") && !p.startsWith(cwd + "/"))
-      cands.push(cwd + "/" + p.replace(/^\/+/, ""));
+      cands.push(cwd + "/" + p.replace(/^\/+/, "").replace(/^\.\//, ""));
+    if (!cands.length) cands.push(p);
     const probe = (async () => {
       for (const c of cands) {
         try {
