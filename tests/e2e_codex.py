@@ -54,7 +54,9 @@ def api(base, path, body=None, timeout=40):
     except urllib.error.HTTPError as e: return {"HTTP": e.code, "detail": e.read().decode()[:120]}
 
 print("=== 1. 新建会话: 全新目录, 信任提示应自动过, 且是 auto mode ===")
-cwd = "/home/zhangmiaochang/my_code/e2e_" + str(int(time.time()))[-5:]
+# Under $HOME, not a hardcoded one: the path named a real account, and this file is in
+# the repo. (Same rule as the host/IP here — see the top of this file.)
+cwd = os.path.expanduser("~/my_code/e2e_") + str(int(time.time()))[-5:]
 t0 = time.time()
 r = api(CX, "/api/new-session", {"cwd": cwd, "name": "e2e_run"}, timeout=120)
 sid = (r.get("binding") or {}).get("claude_session_id", "")

@@ -10400,7 +10400,7 @@ async def get_server_info():
     same key the ask-peer skill uses for its tag, because it is the same fact). Read
     per request like `icon=`, and for the same reason: renaming a box should not need a
     restart. Config-only, no hostname sniffing — a hostname is either useless
-    ('zhangmiaochang-ThinkPad-X13-Gen-1') or already the thing you'd type by hand."""
+    ('<user>-ThinkPad-X13-Gen-1') or already the thing you'd type by hand."""
     conf = _load_conf()
     return {"terminal": TERM_NAME, "platform": _platform.system(), "agent": AGENT,
             "name": (conf.get("name") or "").strip(),
@@ -10774,7 +10774,11 @@ def _clean_tab_name(name: str) -> str:
     / " (ssh)", and a leading status glyph (claude's spinner ✳ ⠋ · …). Leaves
     the real name (ASCII or CJK)."""
     n = (name or "").strip()
-    n = re.sub(r"\s*\((?:claude|ssh|zsh|bash|sh|node|python[0-9.]*)\)\s*$", "", n)
+    # caffeinate belongs in the list because that is how claude runs on both Macs — so
+    # it is the COMMON suffix there, not an exotic one. Found 2026-11-27 while restoring
+    # tab titles after an iTerm2 restart: one saved name read "引力波数据与引力探测
+    # (caffeinate)", i.e. the snapshot had been storing the decoration for months.
+    n = re.sub(r"\s*\((?:claude|ssh|zsh|bash|sh|node|caffeinate|python[0-9.]*)\)\s*$", "", n)
     n = re.sub(r"^[^\w一-鿿]+", "", n).strip()
     return n
 

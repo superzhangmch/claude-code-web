@@ -287,6 +287,24 @@ async def main():
           hist[0]["first_seen"] == hist[0]["saved_at"],
           f'{hist[0]["first_seen"]} vs {hist[0]["saved_at"]}')
 
+    print("=== what a snapshot stores as the NAME ===")
+    # An iTerm tab title carries live decorations: a leading status glyph and the running
+    # process in parens. They are not part of the name, and a snapshot that keeps them
+    # hands them back as the restored tab title.
+    #
+    # The list of processes had every shell anyone could think of and not `caffeinate`,
+    # which is how claude actually runs on both Macs — so it was the COMMON case that
+    # leaked through. Found 2026-11-27, restoring 15 titles after an iTerm2 restart: one
+    # saved name read "引力波数据与引力探测 (caffeinate)".
+    for raw, want, why in [
+            ("✳ 引力波数据与引力探测 (caffeinate)", "引力波数据与引力探测", "caffeinate, as these Macs run it"),
+            ("◐ VIP推荐session监督检查 (caffeinate)", "VIP推荐session监督检查", "...with a spinner glyph too"),
+            ("slide_eval (claude)", "slide_eval", "the plain claude suffix"),
+            ("zh-seal", "zh-seal", "a clean name is untouched"),
+            ("caffeinate", "caffeinate", "a bare process name is all there is — not emptied")]:
+        got = cc_web._clean_tab_name(raw)
+        check(f"{why}: {raw!r} → {want!r}", got == want, repr(got))
+
     print("=== the history is capped, oldest dropped ===")
     for i in range(cc_web.AUTO_SNAP_MAX + 5):
         cc_web._auto_snap_save([{"sid": f"{i:04d}", "cwd": "/tmp", "name": f"n{i}",
