@@ -186,6 +186,11 @@ def _load_conf() -> dict:
         # when the number means nothing in particular. Which tracker, which repo, and
         # whether this host has one at all is local knowledge, so it lives in the conf.
         "issue_link": "",
+        # Where the SONIOX key lives, instead of inline in `soniox=`. Same idea as
+        # llm_env_file and for the same three reasons: a rotated key is one file edit
+        # (not one per host, plus a restart), the conf and its backups carry no secret,
+        # and the file can be the one something else already writes.
+        "soniox_env_file": "",
         # A shell-style env file to take the LLM credential from, instead of repeating
         # it here: `llm_env_file=~/.config/llm/anthropic.env`. Its ANTHROPIC_API_KEY (or
         # UPSTREAM_KEY) becomes api_key and its UPSTREAM_BASE the api_base, so the key
@@ -224,10 +229,13 @@ def _load_conf() -> dict:
                     cfg["openai_realtime"] = {"base": parts[0], "key": parts[1],
                                               "display": (parts[2] if len(parts) >= 3 else "")}
             elif k == "soniox":
-                # soniox=<ws_url>|<key>|<display?>  (true per-token streaming; url in conf, not code)
+                # soniox=<ws_url>|<key?>|<display?>  (true per-token streaming; url in conf,
+                # not code). The key may be empty when `soniox_env_file` supplies it —
+                # see _soniox_conf().
                 parts = [p.strip() for p in v.split("|")]
-                if len(parts) >= 2 and parts[0] and parts[1]:
-                    cfg["soniox"] = {"base": parts[0], "key": parts[1],
+                if parts and parts[0]:
+                    cfg["soniox"] = {"base": parts[0],
+                                     "key": (parts[1] if len(parts) >= 2 else ""),
                                      "display": (parts[2] if len(parts) >= 3 else "")}
             elif k in cfg:
                 cfg[k] = v
@@ -911,6 +919,34 @@ def _ref_continuing_into(refs, sid: str):
         if r_sid and r_sid != sid and _chain_live_tail(r_sid) == sid:
             return r, r_sid
     return None, ""
+
+
+def _soniox_conf() -> Optional[dict]:
+    """The Soniox realtime endpoint and its key — read PER USE, not at import.
+
+    The URL and display name come from `soniox=` in the conf. The key comes from
+    `soniox_env_file=` when that is set (SONIOX_API_KEY in a shell-style env file),
+    falling back to the one written inline in the `soniox=` line.
+
+    Per use, because the alternative is what happened on 2026-11-28: the key was
+    updated in the conf and voice stayed broken, because CONF is a snapshot taken at
+    import and the process had to be restarted for it to be read. A rotated key should
+    be one file edit — no conf edit on every host, no restart, and nothing secret in
+    the conf or its backups. (Same reasoning, and the same reader, as llm_env_file.)
+
+    Returns None when there is no usable pair, so every caller's "is Soniox configured"
+    question has one answer."""
+    sx = CONF.get("soniox")          # the URL + display half, from the conf snapshot
+    if not sx or not sx.get("base"):
+        return None
+    key = (sx.get("key") or "").strip()
+    env_path = (_load_conf().get("soniox_env_file") or "").strip()
+    if env_path:
+        env = _read_env_file(env_path)
+        key = (env.get("SONIOX_API_KEY") or env.get("SONIOX_KEY") or key).strip()
+    if not key:
+        return None
+    return {"base": sx["base"], "key": key, "display": sx.get("display") or ""}
 
 
 def _claude_session_meta(pid: int) -> Optional[dict]:
@@ -5194,6 +5230,68 @@ class ItermInputPayload(BaseModel):
 
 class DetachPayload(BaseModel):
     claude_session_id: str
+
+
+class ClearSessionPayload(BaseModel):
+    claude_session_id: str = ""
+
+
+@app.post("/api/clear-session", dependencies=[Depends(require_token)])
+async def post_clear_session(payload: ClearSessionPayload):
+    """`/clear` in the bound tab — and then follow claude to the session id it starts.
+
+    Typing /clear by hand is easy; what is not is what happens next. claude-code does
+    not clear a session, it STARTS one: same pid, same tab, new sessionId, and the old
+    transcript stops growing. Everything here is keyed by session id, so from the web's
+    point of view the session it is attached to simply goes quiet — which used to
+    surface as a re-attach prompt about a session the user had just deliberately reset.
+
+    So this does the whole move: send it, wait for claude's own record for that pid to
+    name a different session, and rebind to it. The caller gets the new id and switches
+    to it; `changed: false` means claude kept the id (an older build, or /clear refused)
+    and nothing was rebound, which is also worth saying out loud.
+
+    The pid is the thing that stays constant, which is why the answer comes from
+    ~/.claude/sessions/<pid>.json rather than from a screen scrape."""
+    sid = (payload.claude_session_id or "").strip()
+    b = bindings.get_by_session(sid) if sid else None
+    if not b or not b.iterm_session_id:
+        raise HTTPException(status_code=409, detail="no bound tab for this session")
+    pid = b.pid
+    try:
+        await bridge.ensure_connected()
+        await bridge.send_text_to(b.iterm_session_id, "/clear\r")
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=_bridge_reason(e))
+
+    # claude rewrites its pid record when the new session begins. Poll for it rather
+    # than sleeping a fixed amount: it is usually ~0.5s, occasionally slower, and a
+    # fixed wait would be either a stall or a race depending on the machine.
+    new_sid = ""
+    for _ in range(30):                       # ~6s
+        await asyncio.sleep(0.2)
+        meta = _claude_session_meta(pid) or {}
+        cand = (meta.get("sessionId") or "").strip()
+        if cand and cand != sid:
+            new_sid = cand
+            break
+    if not new_sid:
+        return {"ok": True, "changed": False, "sid": sid,
+                "detail": "claude kept the same session id"}
+
+    # Rebind: the tab is the same tab, the pid is the same pid, only the id moved.
+    bindings.forget(sid)
+    ref = ClaudeSessionRef(iterm_session_id=b.iterm_session_id, tty=getattr(b, "tty", ""),
+                           pid=pid, cwd=b.cwd or "",
+                           window_index=b.window_index, tab_index=b.tab_index,
+                           claude_session_id=new_sid)
+    jsonl = find_jsonl_for_session(new_sid)
+    nb = _build_binding(new_sid, ref, jsonl) if jsonl else None
+    if nb:
+        bindings.insert(nb)
+    log.info("/clear %s -> %s (pid %s)", sid[:8], new_sid[:8], pid)
+    return {"ok": True, "changed": True, "sid": new_sid, "old_sid": sid,
+            "bound": bool(nb)}
 
 
 class CloseTabPayload(BaseModel):
@@ -9716,8 +9814,9 @@ async def get_asr_configs():
     # Only label + display go to the client — the real model name stays server-side
     # (config maps real→display) so we never leak which external models are used.
     rt_engines = []   # selectable realtime engines (Soniox preferred first), display names only
-    if CONF.get("soniox"):
-        rt_engines.append({"id": "soniox", "display": CONF["soniox"].get("display") or "Soniox"})
+    _sx = _soniox_conf()
+    if _sx:
+        rt_engines.append({"id": "soniox", "display": _sx.get("display") or "Soniox"})
     if CONF.get("openai_realtime"):
         rt_engines.append({"id": "openai", "display": CONF["openai_realtime"].get("display") or "OpenAI"})
     conf = _load_conf()
@@ -9728,7 +9827,7 @@ async def get_asr_configs():
     return {"langs": langs, "lang_default": lang_default,
             "configs": [{"label": c["label"], "display": c.get("display") or c["label"]} for c in _asr_configs()],
             "realtime": bool(CONF.get("openai_realtime")),   # OpenAI commit-then-text streaming
-            "soniox": bool(CONF.get("soniox")),              # Soniox true per-token live streaming
+            "soniox": bool(_sx),                            # Soniox true per-token live streaming
             "realtime_engines": rt_engines}
 
 
@@ -10051,8 +10150,10 @@ async def _soniox_bridge(ws: WebSocket, q):
     Soniox differs from OpenAI: first msg is a JSON config, audio is sent as RAW
     PCM16 binary frames (no base64/JSON wrapping), an empty text frame = FINISH,
     and responses are {tokens:[{text,is_final}], finished} — partials stream WHILE
-    you speak, then finalize. URL+key live in cc_web.conf (soniox=<ws_url>|<key>)."""
-    sx = CONF.get("soniox")
+    you speak, then finalize. The URL is `soniox=<ws_url>|…` in cc_web.conf; the key is
+    whatever _soniox_conf() resolves — inline, or out of `soniox_env_file` — read at the
+    moment the socket opens, so a rotated key needs no restart."""
+    sx = _soniox_conf()
     if not sx:
         try: await ws.send_text(json.dumps({"type": "error", "error": "no soniox configured"}))
         except Exception: pass
@@ -10267,7 +10368,7 @@ async def asr_stream(ws: WebSocket):
     # provider select: soniox = true per-token live streaming; openai = commit-then-text.
     provider = (q.get("provider") or "").lower()
     if not provider:
-        provider = "soniox" if CONF.get("soniox") else "openai"
+        provider = "soniox" if _soniox_conf() else "openai"
     if provider == "soniox":
         await _soniox_bridge(ws, q)
         return

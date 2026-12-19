@@ -48,10 +48,36 @@ const addAttachments = () => {};
 const pendingUploads = [];
 const inputEl = { value: "", focus() {}, dispatchEvent() {} };
 const fileToDataUrl = async (f) => "data:" + (f.type || "") + ";base64,QUJD";
-async function authedFetch(url, opts) {
-  sent = JSON.parse(opts.body);
-  return { ok: true, json: async () => ({ files: sent.files.map(f => ({ name: f.name, path: "/tmp/" + f.name, size: 3 })) }) };
+// The upload goes through XHR now (fetch cannot report upload progress), so the stub
+// is an XHR — same contract, one send, body captured.
+const traffic = { in_bytes: 0, out_bytes: 0 };
+const renderTraffic = () => {};
+const authToken = "t";
+const TOKEN_KEY = "cc_web_token";
+const localStorage = { removeItem() {} };
+const showLogin = () => {};
+const DEFAULT_TIMEOUT_MS = 12000;
+let progressSeen = [];
+class XMLHttpRequest {
+  constructor() { this.upload = { addEventListener: (ev, fn) => { this._on = this._on || {}; this._on[ev] = fn; } }; }
+  open() {}
+  setRequestHeader() {}
+  send(body) {
+    sent = JSON.parse(body);
+    const total = body.length;
+    if (this._on && this._on.progress) {
+      this._on.progress({ lengthComputable: true, loaded: Math.round(total / 2), total });
+      this._on.progress({ lengthComputable: true, loaded: total, total });
+    }
+    if (this._on && this._on.load) this._on.load();
+    this.status = 200;
+    this.responseText = JSON.stringify(
+      { files: sent.files.map(f => ({ name: f.name, path: "/tmp/" + f.name, size: 3 })) });
+    setTimeout(() => this.onload(), 0);
+  }
 }
+globalThis.XMLHttpRequest = XMLHttpRequest;
+globalThis.Blob = class { constructor(parts) { this.size = (parts[0] || "").length; } };
 __UPLOAD__
 const mk = (name, type, size) => ({ name, type, size });
 
@@ -101,6 +127,9 @@ def main():
     if not node:
         print("SKIP: needs node"); return 0
     src = open(INDEX, encoding="utf-8").read()
+    mx = re.search(r"\n  (function uploadWithProgress\(bodyStr, opts\) \{.*?\n  \})\n", src, re.S)
+    if not mx:
+        print("  FAIL  could not extract uploadWithProgress from static/index.html"); return 1
     m = re.search(r"\n  (async function uploadFiles\(fileList, anyType\) \{.*?\n  \})\n", src, re.S)
     if not m:
         print("  FAIL  could not extract uploadFiles from static/index.html"); return 1
@@ -113,7 +142,8 @@ def main():
     # that keeps only images would put the bug straight back.
     if re.search(r"files\s*=\s*files\.filter\([^)]*image/", m.group(1)):
         print("  FAIL  uploadFiles filters non-images out again — that is the bug"); return 1
-    js = JS.replace("__UPLOAD__", m.group(1) + "\n" + mp.group(1))
+    js = JS.replace("__UPLOAD__", m.group(1) + "\n" + mx.group(1) + "\n" + mp.group(1)
+                    + "\nconst _mb = (n) => (n / 1048576).toFixed(1);")
     with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as fh:
         fh.write(js); path = fh.name
     try:

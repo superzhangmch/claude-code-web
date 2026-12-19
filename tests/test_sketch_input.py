@@ -59,10 +59,60 @@ def main():
     check("the pad takes the whole width on a phone",
           "#sketch-modal { padding: 0; }" in src and "max-width: none; width: 100%" in src)
 
+    print("=== an upload gets a budget that fits what is being uploaded ===")
+    # Reported from a phone: a 3.5MB photo failed with "AbortError: Fetch is aborted".
+    # Not the server, not the network — the client's own 12s default timeout, which is
+    # right for an API call and nowhere near enough for 4.7MB of base64 over tailscale.
+    check("the upload asks for its own timeout", "timeoutMs: budgetMs" in src)
+    # fetch cannot say how far a request body has got (streaming request bodies would,
+    # and iOS Safari — where the uploads come from — does not have them). So the upload,
+    # and only the upload, goes through XHR.
+    check("...and reports progress, which means XHR",
+          "function uploadWithProgress(" in src
+          and "xhr.upload.addEventListener(\"progress\"" in src
+          and 'xhr.open("POST", "/api/upload")' in src)
+    check("...showing percent AND megabytes",
+          '"上传中 " + pct + "%"' in src.replace("  ", " ")
+          or ("上传中" in src and "_mb(sent)" in src and "_mb(total)" in src))
+    # The last byte out is not the end: the server still decodes and writes it, and on a
+    # big file that pause reads as a hang unless it is named.
+    check("...and saying when it is the server's turn",
+          "上传完,服务器处理中" in src and "xhr.upload.addEventListener(\"load\"" in src)
+    check("...while still counting toward the traffic meter",
+          "traffic.in_bytes += new Blob([bodyStr]).size;" in src)
+    check("...sized from the payload at an assumed uplink, not a constant",
+          "const b64Bytes = (payload.files || []).reduce(" in src
+          and "const ASSUMED_BYTES_PER_SEC = 125000;" in src
+          and "b64Bytes / ASSUMED_BYTES_PER_SEC" in src)
+    check("...and a timeout says so, with the size and the budget",
+          "上传超时" in src and "e.name === \"AbortError\"" in src,
+          "not just 'Fetch is aborted'")
+    # The arithmetic itself, at the sizes that matter.
+    node = shutil.which("node")
+    if node:
+        out = sp.run([node, "-e", """
+          const b = (mb) => { const b64 = mb * 1048576 * 4 / 3;
+            return Math.round(Math.min(300000, 15000 + Math.round(b64 / 125000 * 1000)) / 1000); };
+          console.log(JSON.stringify({ small: b(0.1), phone: b(3.5), big: b(15) }));
+        """], capture_output=True, text=True)
+        import json as _j
+        got = _j.loads(out.stdout or "{}")
+        # 1 Mbps, + 15s: a thumbnail is seconds, the 3.5MB photo that failed gets ~54s
+        # (it was being cut off at 12), and nothing is allowed to hang for more than 5
+        # minutes.
+        check("a small image gets the handshake grace and little else",
+              15 <= got.get("small", 0) <= 25, str(got))
+        check("...the 3.5MB photo that failed gets ~1 minute at 1 Mbps",
+              45 <= got.get("phone", 0) <= 70, str(got))
+        check("...and nothing waits longer than five minutes", got.get("big", 0) <= 300,
+              str(got))
+
     print("=== one upload path, shared ===")
+    # One POST site, still — it just is not fetch any more (progress needs XHR).
     check("the drawing goes through the same postUploads as a photo",
           "async function postUploads(payload, previews)" in src
-          and src.count("authedFetch(\"/api/upload\"") == 1, "one POST site")
+          and src.count('xhr.open("POST", "/api/upload")') == 1
+          and src.count('authedFetch("/api/upload"') == 0, "one POST site")
     # Anchored, not a character window: the window was 900, then the crop code made the
     # function longer and the check failed for no reason at all. Twice is enough.
     body = src[src.index("async function sketchDone"):]
@@ -119,7 +169,7 @@ def main():
               ev('pointerdown');
               return 1;
             """)
-            drv.wait("return document.getElementById('upload-menu') ? 1 : 0", tries=40)
+            drv.wait("document.getElementById('upload-menu') ? 1 : 0", tries=40)
             out = drv.js("""
               const b = document.getElementById('upload-btn');
               b.dispatchEvent(new PointerEvent('pointerup', {pointerId: 1, bubbles: true,
@@ -129,12 +179,12 @@ def main():
               if (hit) hit.click();
               return { count: items.length, labels: items.map(i => i.textContent), clicked: !!hit };
             """)
-            drv.wait("return document.getElementById('sketch-modal').classList.contains('show') ? 1 : 0",
+            drv.wait("document.getElementById('sketch-modal').classList.contains('show') ? 1 : 0",
                      tries=40)
             return out
 
         drv.go(base + "/?token=t")
-        drv.wait("return document.getElementById('upload-btn') ? 1 : 0", tries=80)
+        drv.wait("document.getElementById('upload-btn') ? 1 : 0", tries=80)
 
         print("=== the pad opens from that menu, and is a white page ===")
         # Through the menu, as a finger would: long-press 📎, then tap 手绘. Driving
@@ -147,7 +197,7 @@ def main():
         # menu's 图片 item is now the way to SKIP the editor.
         check("...and 图片 is the skip, since editing an image is the default now",
               any("直接传" in l for l in opened["labels"]), str(opened["labels"]))
-        drv.wait("return document.getElementById('sketch-modal').classList.contains('show') ? 1 : 0")
+        drv.wait("document.getElementById('sketch-modal').classList.contains('show') ? 1 : 0")
         geo = drv.js("""
           const c = document.getElementById('sketch-canvas');
           const r = c.getBoundingClientRect();
@@ -374,7 +424,7 @@ def main():
 
         print("=== 完成 → a pending image attachment ===")
         drv.js("document.getElementById('sketch-done').click(); return 1;")
-        ok = drv.wait("return (document.querySelectorAll('#upload-row .pill').length) ? 1 : 0", tries=80)
+        ok = drv.wait("(document.querySelectorAll('#upload-row .pill').length) ? 1 : 0", tries=80)
         up = drv.js("""
           return { pills: document.querySelectorAll('#upload-row .pill').length,
                    thumbs: document.querySelectorAll('#upload-row .pill img').length,
@@ -448,11 +498,11 @@ def main():
                   and abs(ph - (ink_h + 2 * exp_m)) <= max(6, ink_h * 0.1),
                   f'png={pw}x{ph}, expected ~{round(ink_w + 2 * exp_m)}x{round(ink_h + 2 * exp_m)}')
             # 320 for a DRAWING, chosen after looking at 1000/640/400/320 of the same
-            # handwritten page — see the table in static/index.html. An edited photo keeps
-            # more (see the 图片+编辑 section), which is why this reads the expression and
-            # not a bare literal.
+            # handwritten page — but it is now the DEFAULT of a choice (the size row)
+            # rather than a constant, so this checks the result and the default, not a
+            # literal that no longer exists.
             check("......capped at 320 on the long side, not a 2MP phone canvas",
-                  max(pw, ph) <= 320 and "_skPhoto ? 1024 : 320" in src, f"{pw}x{ph}")
+                  max(pw, ph) <= 320 and "_skMaxSide = 320;" in src, f"{pw}x{ph}")
             check("......one margin, so a wide sketch is not squashed",
                   "Math.max(iw, ih) * 0.05" in src, "same margin from the longer side")
         # The chip's thumbnail is the cropped image too — it is what will be sent.
@@ -504,7 +554,7 @@ def main():
         # Decoding happens in an Image onload, so this is genuinely asynchronous — the
         # first version of this wait gave up just before it landed and reported a failure
         # whose own detail line showed the right answer.
-        drv.wait("return (document.getElementById('sketch-modal').classList.contains('show') "
+        drv.wait("(document.getElementById('sketch-modal').classList.contains('show') "
                  "&& document.getElementById('sketch-canvas').width === 200) ? 1 : 0", tries=200)
         size = drv.js("const c=document.getElementById('sketch-canvas'); return [c.width,c.height];")
         check("the picked image opens in the pad at its own size", size == [200, 120], str(size))
@@ -530,6 +580,22 @@ def main():
               shape["wrapBg"] in ("rgba(0, 0, 0, 0)", "transparent"), str(shape))
         check("...and the border on the PICTURE, so what is framed is the image",
               shape["canvasBorder"] not in ("0px", ""), str(shape))
+        # "这个choosed img, 你在这个编辑框里要显示全啊" — it was cut off: the wrap had no
+        # definite height, so `max-height: 100%` on the canvas resolved against nothing,
+        # the canvas laid out at its full pixel size, and overflow:hidden took the rest.
+        # Measured as "the canvas box sits entirely inside the wrap's box".
+        fit = drv.js("""
+          const w = document.getElementById('sketch-wrap').getBoundingClientRect();
+          const c = document.getElementById('sketch-canvas').getBoundingClientRect();
+          const card = document.querySelector('.sketch-card').getBoundingClientRect();
+          return { inside: c.top >= w.top - 1 && c.bottom <= w.bottom + 1
+                        && c.left >= w.left - 1 && c.right <= w.right + 1,
+                   cardInView: card.bottom <= window.innerHeight + 1,
+                   c: [Math.round(c.width), Math.round(c.height)],
+                   w: [Math.round(w.width), Math.round(w.height)] };
+        """)
+        check("...and the WHOLE image is visible inside the editor", fit["inside"] is True, str(fit))
+        check("...with the dialog itself on screen", fit["cardInView"] is True, str(fit))
 
         # 剪切, the second design. "看不太懂剪切怎么用" of the first one, which had no
         # visible frame, no dimming and no buttons — the only clue was a sentence saying
@@ -638,12 +704,287 @@ def main():
             check("...and not trimmed to the circle that was drawn on it",
                   pw >= crop["w"] * 0.9 and ph >= crop["h"] * 0.9,
                   f"{pw}x{ph} vs crop {crop['w']}x{crop['h']}")
+        # The upload is asynchronous: reading the chip row the instant 上传 is pressed
+        # caught it empty in one run out of two. Wait for the row to settle instead.
+        drv.wait("""(() => {
+          const p = [...document.querySelectorAll('#upload-row .pill')].pop();
+          return (p && /edited/.test(p.textContent)) ? 1 : 0;
+        })()""", tries=80)
         chip = drv.js("""
           const p = [...document.querySelectorAll('#upload-row .pill')].pop();
           return p ? p.textContent : '';
         """)
         check("...and the chip is named after the file it came from",
               "screenshot" in chip and "edited" in chip, chip)
+
+        print("=== the size to upload: shown, chooseable, and inferred ===")
+        # "能不能顺便下分辨率…给出几个分辨率选项。同时推断一个最佳的" — the row says what
+        # will actually be sent, in pixels AND in image tokens, and the ★ is measured on
+        # THIS picture: shrink to a candidate, blow it back up, see what did not survive.
+        # Two pictures with the same dimensions and different detail must disagree, or
+        # the "recommendation" is a constant with a star next to it.
+        drv.js("document.getElementById('sketch-cancel').click(); return 1;")
+        def pick_for(draw_js, label):
+            drv.js("""
+              const c = document.createElement('canvas'); c.width = 1600; c.height = 1200;
+              const x = c.getContext('2d');
+              x.fillStyle = '#fff'; x.fillRect(0, 0, 1600, 1200);
+              """ + draw_js + """
+              window.__pickIt = () => new Promise(res => c.toBlob(b => {
+                const f = new File([b], '%s.png', {type: 'image/png'});
+                const dt = new DataTransfer(); dt.items.add(f);
+                const inp = document.getElementById('upload-input');
+                inp.files = dt.files;
+                inp.dispatchEvent(new Event('change', {bubbles: true}));
+                res(1);
+              }, 'image/png'));
+              return 1;
+            """ % label)
+            drv.js("""
+              const b = document.getElementById('upload-btn');
+              const pe = (t) => b.dispatchEvent(new PointerEvent(t, {pointerId: 1, bubbles: true,
+                                                                     cancelable: true, isPrimary: true}));
+              pe('pointerdown'); pe('pointerup'); b.click();
+              return 1;
+            """)
+            drv.js("return window.__pickIt();")
+            drv.wait("(document.getElementById('sketch-modal').classList.contains('show') "
+                     "&& document.getElementById('sketch-canvas').width === 1600) ? 1 : 0", tries=200)
+            out = drv.js("""
+              const w = document.getElementById('sketch-wrap').getBoundingClientRect();
+              const cv = document.getElementById('sketch-canvas').getBoundingClientRect();
+              const row = document.getElementById('sketch-sizes');
+              const bs = [...document.querySelectorAll('#sketch-size-opts button')];
+              return { shown: row.style.display !== 'none',
+                       opts: bs.map(b => b.textContent),
+                       rec: (bs.find(b => b.querySelector('.sk-rec')) || {}).textContent || '',
+                       on: (bs.find(b => b.classList.contains('on')) || {}).textContent || '',
+                       out: document.getElementById('sketch-size-out').textContent,
+                       fits: cv.top >= w.top - 1 && cv.bottom <= w.bottom + 1
+                          && cv.left >= w.left - 1 && cv.right <= w.right + 1,
+                       shown: row.style.display !== 'none',
+                       box: [Math.round(cv.width), Math.round(cv.height),
+                             Math.round(w.width), Math.round(w.height)] };
+            """)
+            drv.js("document.getElementById('sketch-cancel').click(); return 1;")
+            return out
+
+        # Dense: 11px text all over it — the thing that actually needs pixels.
+        dense = pick_for("""
+          x.fillStyle = '#000'; x.font = '11px monospace';
+          for (let y = 14; y < 1200; y += 14)
+            for (let i = 0; i < 1; i++)
+              x.fillText('the quick brown fox 0123456789 jumps over the lazy dog ' + y, 8, y);
+        """, "dense")
+        # Flat: three big boxes. The same 1600x1200, almost no detail.
+        flat = pick_for("""
+          x.fillStyle = '#333'; x.lineWidth = 8; x.strokeStyle = '#333';
+          x.strokeRect(100, 100, 500, 400); x.strokeRect(900, 100, 500, 400);
+          x.strokeRect(500, 700, 600, 400);
+        """, "flat")
+        check("the row is shown with the real options", dense["shown"] is True
+              and [o.replace("★", "") for o in dense["opts"]][:4] == ["320", "512", "768", "1024"],
+              str(dense["opts"]))
+        check("...including 原图", any("原图" in o for o in dense["opts"]), str(dense["opts"]))
+        check("...and says the pixels AND the token cost",
+              "×" in dense["out"] and "tokens" in dense["out"], dense["out"])
+        check("...with the recommendation preselected", dense["on"] == dense["rec"] != "",
+              f'rec={dense["rec"]!r} on={dense["on"]!r}')
+        rec_dense = int(dense["rec"].replace("★", "") or 0)
+        rec_flat = int(flat["rec"].replace("★", "") or 0)
+        check("a page of small text is recommended more pixels than three boxes",
+              rec_dense > rec_flat, f"dense→{rec_dense}, flat→{rec_flat}")
+        check("...and neither exceeds 1024", rec_dense <= 1024 and rec_flat <= 1024,
+              f"{rec_dense} / {rec_flat}")
+        # The size that matters for "显示不全": a 1600x1200 picture in a dialog a third of
+        # that. The small 200x120 case fits no matter what the CSS does.
+        check("a big picture is still shown WHOLE in the editor",
+              dense["fits"] is True and flat["fits"] is True,
+              f'dense canvas/wrap={dense["box"]}, flat={flat["box"]}')
+
+        print("=== what you see is the size you picked ===")
+        # "点选了不同的分辨率之后, 是不是编辑区的就是这个分辨率downsample 后的?" — it was
+        # not: the editor showed the original and the cap only applied at upload, so the
+        # choice was invisible until after it was sent. Now the picture on screen is
+        # produced by the SAME function that exports, and the master keeps its pixels so
+        # switching back up (or drawing more) loses nothing.
+        drv.js("document.getElementById('sketch-cancel').click(); return 1;")
+        drv.js("""
+          const c = document.createElement('canvas'); c.width = 1200; c.height = 900;
+          const x = c.getContext('2d');
+          x.fillStyle = '#fff'; x.fillRect(0, 0, 1200, 900);
+          x.fillStyle = '#000'; x.font = '11px monospace';
+          for (let y = 14; y < 900; y += 14) x.fillText('detail ' + y + ' 0123456789 abcdefgh', 8, y);
+          window.__pickIt2 = () => new Promise(res => c.toBlob(b => {
+            const f = new File([b], 'shot.png', {type: 'image/png'});
+            const dt = new DataTransfer(); dt.items.add(f);
+            const inp = document.getElementById('upload-input');
+            inp.files = dt.files; inp.dispatchEvent(new Event('change', {bubbles: true}));
+            res(1);
+          }, 'image/png'));
+          const b = document.getElementById('upload-btn');
+          const pe = (t) => b.dispatchEvent(new PointerEvent(t, {pointerId: 1, bubbles: true,
+                                                                 cancelable: true, isPrimary: true}));
+          pe('pointerdown'); pe('pointerup'); b.click();
+          return 1;
+        """)
+        drv.js("return window.__pickIt2();")
+        drv.wait("(document.getElementById('sketch-modal').classList.contains('show') "
+                 "&& document.getElementById('sketch-canvas').width === 1200) ? 1 : 0", tries=200)
+        pv = drv.js("""
+          const pick = (label) => {
+            const b = [...document.querySelectorAll('#sketch-size-opts button')]
+              .find(b => b.textContent.replace('★','') === label);
+            b.click(); return b;
+          };
+          const p = document.getElementById('sketch-preview');
+          const read = () => ({ shown: p.style.display !== 'none', w: p.width, h: p.height });
+          pick('320'); const at320 = read();
+          pick('1024'); const at1024 = read();
+          pick('原图'); const atFull = read();
+          pick('512'); const at512 = read();
+          return { at320, at1024, atFull, at512,
+                   master: [document.getElementById('sketch-canvas').width,
+                            document.getElementById('sketch-canvas').height],
+                   clickThrough: getComputedStyle(p).pointerEvents };
+        """)
+        check("picking 320 shows a 320-wide picture, not the original",
+              pv["at320"]["shown"] and max(pv["at320"]["w"], pv["at320"]["h"]) == 320, str(pv["at320"]))
+        check("...picking 1024 shows 1024", max(pv["at1024"]["w"], pv["at1024"]["h"]) == 1024,
+              str(pv["at1024"]))
+        check("...and 原图 shows the picture itself", not pv["atFull"]["shown"], str(pv["atFull"]))
+        # The point of a preview layer rather than a destructive resize: going 320 → 1024
+        # must bring the detail back, which it can only do if the master was never cut.
+        check("the master keeps its full resolution through all of that",
+              pv["master"] == [1200, 900], str(pv["master"]))
+        check("...and the preview does not eat the next stroke",
+              pv["clickThrough"] == "none", pv["clickThrough"])
+        drew = drv.js("""
+          const c = document.getElementById('sketch-canvas');
+          const r = c.getBoundingClientRect();
+          const at = (fx, fy) => ({ clientX: r.left + r.width * fx, clientY: r.top + r.height * fy,
+                                    pointerId: 1, bubbles: true, cancelable: true, isPrimary: true });
+          c.dispatchEvent(new PointerEvent('pointerdown', at(0.3, 0.3)));
+          c.dispatchEvent(new PointerEvent('pointermove', at(0.6, 0.6)));
+          c.dispatchEvent(new PointerEvent('pointerup', at(0.6, 0.6)));
+          return { preview: document.getElementById('sketch-preview').style.display !== 'none' };
+        """)
+        check("drawing puts the preview away, so you draw on the real thing",
+              drew["preview"] is False, str(drew))
+        drv.js("document.getElementById('sketch-cancel').click(); return 1;")
+
+        print("=== 原始文件: the bytes that were picked, untouched ===")
+        # Everything else in this editor goes through a canvas, and a canvas is a
+        # re-encode: capped at 1600px on load, PNG instead of JPEG, EXIF gone. For "look
+        # at this photo properly" none of that is acceptable and no size option undoes
+        # it — so there is one option that is not a size at all. Checked by comparing
+        # the bytes ON THE SERVER with the bytes that were picked.
+        drv.js("document.getElementById('sketch-cancel').click(); return 1;")
+        # A real PNG with known bytes, built in the page, kept as a File, and compared
+        # byte-for-byte after the round trip. The result is stashed on `window` rather
+        # than returned: execute/sync does not await a promise, so returning one gives
+        # null — which the first version of this quietly used as a value.
+        drv.js("""(() => {
+          const c = document.createElement('canvas'); c.width = 320; c.height = 200;
+          const x = c.getContext('2d');
+          x.fillStyle = '#123456'; x.fillRect(0, 0, 320, 200);
+          x.fillStyle = '#abcdef'; x.fillRect(40, 40, 120, 90);
+          return new Promise(res => c.toBlob(async (b) => {
+            const buf = new Uint8Array(await b.arrayBuffer());
+            let hex = ''; for (const v of buf) hex += v.toString(16).padStart(2, '0');
+            const f = new File([b], 'photo-原图.png', {type: 'image/png'});
+            window.__rawFile = f;
+            window.__pickRaw = () => new Promise(r2 => {
+              const dt = new DataTransfer(); dt.items.add(f);
+              const inp = document.getElementById('upload-input');
+              inp.files = dt.files; inp.dispatchEvent(new Event('change', {bubbles: true}));
+              r2(1);
+            });
+            window.__made = { size: buf.length, hex: hex.slice(0, 64) };
+            res(1);
+          }, 'image/png'));
+        })()""")
+        drv.wait("window.__made ? 1 : 0", tries=80)
+        made = drv.js("return window.__made;")
+        check("the test's own fixture is a real file", bool(made and made["size"] > 100),
+              str(made))
+        drv.js("""
+          const b = document.getElementById('upload-btn');
+          const pe = (t) => b.dispatchEvent(new PointerEvent(t, {pointerId: 1, bubbles: true,
+                                                                 cancelable: true, isPrimary: true}));
+          pe('pointerdown'); pe('pointerup'); b.click();
+          return 1;
+        """)
+        drv.js("return window.__pickRaw();")
+        drv.wait("(document.getElementById('sketch-modal').classList.contains('show') "
+                 "&& document.getElementById('sketch-canvas').width === 320) ? 1 : 0", tries=200)
+        chips = drv.js("""
+          const bs = [...document.querySelectorAll('#sketch-size-opts button')];
+          const raw = bs.find(b => b.textContent.includes('原始文件'));
+          if (raw) raw.click();
+          return { has: !!raw, disabled: raw ? raw.disabled : null,
+                   title: raw ? raw.title : '',
+                   out: document.getElementById('sketch-size-out').textContent };
+        """)
+        check("the editor offers 原始文件 beside the sizes", chips["has"] is True, str(chips))
+        check("...saying it will not be resized or re-encoded",
+              "不缩放" in chips["out"] or "不重编码" in chips["title"], str(chips))
+        before_raw = set(os.listdir(os.path.join(home, ".claude", "cc_web_uploads")))
+        drv.js("document.getElementById('sketch-done').click(); return 1;")
+        got = set()
+        for _ in range(80):
+            got = set(os.listdir(os.path.join(home, ".claude", "cc_web_uploads"))) - before_raw
+            if got:
+                break
+            time.sleep(0.25)
+        check("上传 sends it", len(got) == 1, str(got))
+        if got:
+            blob = open(os.path.join(home, ".claude", "cc_web_uploads", sorted(got)[0]), "rb").read()
+            check("...byte-for-byte the file that was picked",
+                  len(blob) == made["size"] and blob[:32].hex() == made["hex"][:64],
+                  f'{len(blob)} vs {made["size"]} bytes')
+            pw = int.from_bytes(blob[16:20], "big"); ph = int.from_bytes(blob[20:24], "big")
+            check("...at its own size, with nothing capped or redrawn",
+                  (pw, ph) == (320, 200), f"{pw}x{ph}")
+
+        print("=== …and it is refused once there is an edit to lose ===")
+        drv.js("""
+          const b = document.getElementById('upload-btn');
+          const pe = (t) => b.dispatchEvent(new PointerEvent(t, {pointerId: 1, bubbles: true,
+                                                                 cancelable: true, isPrimary: true}));
+          pe('pointerdown'); pe('pointerup'); b.click();
+          return 1;
+        """)
+        drv.js("return window.__pickRaw();")
+        drv.wait("(document.getElementById('sketch-modal').classList.contains('show') "
+                 "&& document.getElementById('sketch-canvas').width === 320) ? 1 : 0", tries=200)
+        dirty = drv.js("""
+          const c = document.getElementById('sketch-canvas');
+          const r = c.getBoundingClientRect();
+          const at = (fx, fy) => ({ clientX: r.left + r.width * fx, clientY: r.top + r.height * fy,
+                                    pointerId: 1, bubbles: true, cancelable: true, isPrimary: true });
+          [...document.querySelectorAll('#sketch-size-opts button')]
+            .find(b => b.textContent.includes('原始文件')).click();     // pick raw FIRST
+          document.getElementById('sketch-pen').click();
+          c.dispatchEvent(new PointerEvent('pointerdown', at(0.3, 0.3)));
+          c.dispatchEvent(new PointerEvent('pointermove', at(0.6, 0.6)));
+          c.dispatchEvent(new PointerEvent('pointerup', at(0.6, 0.6)));
+          const raw = [...document.querySelectorAll('#sketch-size-opts button')]
+            .find(b => b.textContent.includes('原始文件'));
+          return { disabled: raw ? raw.disabled : null, title: raw ? raw.title : '',
+                   on: [...document.querySelectorAll('#sketch-size-opts button.on')]
+                         .map(b => b.textContent)[0] || '' };
+        """)
+        check("drawing on it disables 原始文件 — it would throw the drawing away",
+              dirty["disabled"] is True, str(dirty))
+        check("...and says why, rather than just not working", "丢掉" in dirty["title"],
+              dirty["title"])
+        # …and if raw was the SELECTED option when the stroke happened, the selection
+        # moves off it. Otherwise 上传 would send the unedited file and the drawing
+        # would simply vanish — the quiet version of the same mistake.
+        check("...and the selection moves off raw, so 上传 cannot discard the edit",
+              "原始文件" not in (dirty["on"] or ""), str(dirty))
+        drv.js("document.getElementById('sketch-cancel').click(); return 1;")
 
         print("=== dropped and pasted images take the same door ===")
         # Same rule, so there is one answer to "where do I crop this?": any SINGLE image,
@@ -679,6 +1020,16 @@ def main():
           return [d[0], d[1], d[2]];
         """)
         check("reopening gives a blank page, not the last sketch", not dark(blank), str(blank))
+        # The canvas being blank is not enough: the preview layer is a separate canvas
+        # ON TOP of it, and left up by closeSketch() it showed the PREVIOUS picture over
+        # the new blank pad — which is what "有遗留的上一次的图" was. This check reads what
+        # is actually on screen, which is what the earlier version of it did not.
+        over = drv.js("""
+          const p = document.getElementById('sketch-preview');
+          return { shown: p.style.display !== 'none',
+                   size: [p.width, p.height] };
+        """)
+        check("...with nothing left over on top of it", over["shown"] is False, str(over))
         drv.js("document.getElementById('sketch-done').click(); return 1;")
         time.sleep(1.2)
         check("...and 完成 on a blank pad uploads nothing",

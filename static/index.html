@@ -212,11 +212,20 @@ header .mode-group { display: inline-flex; gap: 2px; }
    inline-flex takes the baseline out of the equation. */
 header #picker-cfg-group { display: inline-flex; align-items: center; }
 /* In-transcript quick tab switcher dropdown. */
+/* Two menus share this: the ⚙ in the header and the ⇆ in the corner group. A menu
+   opens FROM ITS BUTTON, so the shared rule keeps the header's drop-down (⚙ is at the
+   top) and only the one whose button moved is re-anchored below. Moving the class
+   itself sent the ⚙ menu to the bottom of the screen, which is nowhere near the ⚙. */
 .switch-menu {
   position: fixed; top: 46px; right: 8px; z-index: 80;
   background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
   box-shadow: 0 6px 20px rgba(0,0,0,0.4); padding: 6px; min-width: 200px;
   max-width: 80vw; max-height: 70vh; overflow-y: auto;
+}
+/* …and ⇆, whose button now lives in the bottom-right group, opens upward from there. */
+#switch-menu { top: auto; bottom: 92px; }
+.switch-menu .sw-cached {
+  font-size: 10px; opacity: .7; text-align: center; padding: 2px 0 4px 0;
 }
 .switch-menu .sw-item {
   display: block; width: 100%; text-align: left; box-sizing: border-box;
@@ -1630,6 +1639,20 @@ mark.find-mark.at { background: var(--accent); color: var(--bg); }
   cursor: pointer; white-space: nowrap;
 }
 .sel-bar button:active { background: var(--panel2); }
+.center-spin {
+  position: fixed; inset: 0; z-index: 70; display: flex;
+  align-items: center; justify-content: center; pointer-events: none;
+}
+.center-spin .cs-ring {
+  width: 46px; height: 46px; border-radius: 50%;
+  border: 3px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-top-color: var(--accent);
+  animation: cs-spin 0.8s linear infinite;
+  background: color-mix(in srgb, var(--panel) 70%, transparent);
+  box-shadow: 0 4px 16px rgba(0,0,0,0.35);
+}
+@keyframes cs-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .center-spin .cs-ring { animation-duration: 2.4s; } }
 .asks-menu {
   position: fixed; right: 8px; bottom: 92px; z-index: 85;
   background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
@@ -1850,10 +1873,19 @@ footer button.send {
 /* 手绘 pad. Wider than a dialog because it is a drawing surface, not a form — and on a
    phone it takes the whole width ("手机上 左右占满"): a sketch you make with a finger is
    as big as the screen allows, and 20px of backdrop on each side buys nothing. */
-.sketch-card { max-width: 760px; }
+/* A definite height, and the card does NOT scroll. Both matter: `max-height: 100%` on
+   the canvas resolves against the wrap, the wrap's height resolves against the card, and
+   with the card merely `max-height: 80vh` (content-sized, scrollable) there was nothing
+   for either percentage to resolve against — so the canvas rendered at its full pixel
+   size and the wrap's `overflow: hidden` cut the picture off. Which is what "显示不全"
+   was. */
+.sketch-card { max-width: 760px; height: min(90vh, 880px); max-height: 90vh; overflow: hidden; }
 .sketch-hint { color: var(--muted); font-size: 11px; margin-right: auto; }
 .sketch-wrap {
-  flex: 1 1 auto; min-height: 240px;
+  /* 1 1 0 + min-height:0, so this box takes exactly the room the toolbar and the size
+     row leave it — and no more. `flex: 1 1 auto` with a min-height let it push past the
+     bottom of the card instead. */
+  flex: 1 1 0; min-height: 0;
   background: #fff; border: 1px solid var(--border); border-radius: 6px;
   overflow: hidden; line-height: 0;
 }
@@ -1871,10 +1903,18 @@ footer button.send {
   display: flex; align-items: center; justify-content: center;
   background: transparent; border-color: transparent;
 }
-.sketch-wrap.photo #sketch-canvas {
+.sketch-wrap.photo #sketch-canvas,
+.sketch-wrap.photo #sketch-preview {
   width: auto; height: auto; max-width: 100%; max-height: 100%;
   border: 1px solid var(--border); border-radius: 4px;
 }
+/* The preview sits exactly on top of the master, so switching sizes does not move
+   anything — only the pixels change. Scaled the same way the browser will scale the
+   uploaded image, i.e. smoothly, not nearest-neighbour. */
+/* pointer-events: none — the preview sits ON TOP of the master, and without this the
+   first stroke after switching sizes would land on a layer nobody draws into. */
+.sketch-preview { position: absolute; display: block; image-rendering: auto; pointer-events: none; }
+.sketch-wrap { position: relative; }
 /* The two declared rows. The toolbar itself is a column; each row lays out across. */
 .sketch-tools { flex-direction: column; align-items: stretch; gap: 6px; }
 .sk-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -1913,6 +1953,17 @@ footer button.send {
   #sketch-done { padding: 5px 12px; }
 }
 .sketch-cropbar { display: inline-flex; gap: 6px; align-items: center; }
+.sketch-sizes { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+.sk-size-label { color: var(--muted); }
+.sk-size-opts { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.sk-size-opts button {
+  background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+  border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer;
+}
+.sk-size-opts button.on { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+/* The recommendation is marked, not imposed: it is preselected and says why. */
+.sk-size-opts button .sk-rec { color: var(--accent); margin-left: 3px; }
+.sk-size-out { color: var(--muted); font-variant-numeric: tabular-nums; }
 /* While cropping, the other tools are not what you want — dimmed rather than removed, so
    the toolbar does not change shape under your finger. */
 .sketch-tools.cropping > .btn:not(#sketch-crop), .sketch-tools.cropping > .sketch-colors,
@@ -2837,6 +2888,10 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
       <button id="mode-btn" class="btn icon" title="Display detail: brief / medium / all">⚙</button>
     </span>
     <button id="screen-btn" class="btn icon" style="display:none" title="iTerm screen + session info">&gt;_</button>
+    <!-- ⇆ is here AND in the bottom-right group: one hand is near the top of the screen,
+         the other near the bottom, and this is pressed often enough to be worth both.
+         Same button, same menu — which then opens from whichever one you used. -->
+    <button id="switch-btn-top" class="btn icon" style="display:none" title="切换到其它 tab">⇆</button>
     <span id="picker-cfg-group" style="position:relative;display:none">
       <button id="picker-cfg" class="btn icon" title="List options / remote">⚙</button>
       <div id="picker-cfg-menu" class="scr-cfg-menu">
@@ -2872,7 +2927,6 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
       </div>
     </span>
     <button id="tabs-btn" class="btn icon" style="display:none" title="Show all iTerm2 tabs">&gt;_</button>
-    <button id="switch-btn" class="btn icon" style="display:none" title="切换到其它 tab">⇆</button>
     <button id="files-btn" class="btn icon" style="display:none" title="Browse local files">📁</button>
     <button id="refresh-btn" class="btn icon" style="display:none" title="Refresh list">↻</button>
     <button id="back-btn" class="btn" style="display:none">←</button>
@@ -2923,7 +2977,15 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
          this can bring back the requests alone. On by default: a half transcript is a
          surprise unless you asked for it. Labelled after the button they change, not
          after what they do, so the pairing is obvious from the row. -->
-    <div class="scr-cfg-row"><span>load more</span>
+    <!-- Everything that acts on the MESSAGES: two that find one (🔍 searches the whole
+         session, ★ lists what you starred) and two that decide what "load earlier"
+         brings back. find and star were in the `session` row, which was wrong — they do
+         not act on the session, they act on what is in it. The label was `load more`,
+         which named only half the row. -->
+    <div class="scr-cfg-row"><span>msgs</span>
+      <button class="sw-item" id="mm-search"
+              title="在整个 session 里搜(不只是已载入的部分)。装成 App 的时候浏览器没有页内查找,而页内查找本来也只看得到屏幕上的">🔍</button>
+      <button class="sw-item" id="mm-star" title="查看收藏 — 点某条就往前载入直到它出现,然后跳过去">★</button>
       <button class="sw-item" id="mm-earlier-resp"
               title="「Load earlier rounds」要不要连回复一起取。默认只取你的提问(翻得快、省流量);想看某条的回复,点那条提问就能单独载入">reqs only</button>
       <!-- ask-peer relays are tagged, so they can be told apart from things you typed.
@@ -2962,13 +3024,20 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
          exit sits at the RIGHT end, behind the bar and behind a confirm dialog — it is
          the only thing in this menu that cannot be undone, so it must not be what a
          thumb meets on its way to find. -->
-    <div class="scr-cfg-row row-solo">
-      <button class="sw-item" id="mm-search"
-              title="在整个 session 里搜(不只是已载入的部分)。装成 App 的时候浏览器没有页内查找,而页内查找本来也只看得到屏幕上的">🔍 find</button>
-      <button class="sw-item" id="mm-star" title="查看收藏 — 点某条就往前载入直到它出现,然后跳过去">★</button>
-      <span class="row-bar">|</span>
+    <!-- `session: 🔍 ★ 改名 clear exit` — the row's label says what they all act on, so
+         each button carries only what distinguishes it: the two that have a universally
+         read glyph are just the glyph, the three that do not are one word. "clear
+         session" and "session exit" were saying `session` twice on the one row where it
+         is already written. The bar is gone with them: five short items under one
+         heading are a list, not two halves. exit stays last — the only irreversible one,
+         so it is not what a thumb meets on the way to 🔍. -->
+    <div class="scr-cfg-row row-solo"><span>session</span>
+      <button class="sw-item" id="mm-rename"
+              title="改名:终端标签名 / 会话名(同一个对话框)">改名</button>
+      <button class="sw-item" id="mm-clear"
+              title="清空上下文(等于输入 /clear);claude 会换一个 session id,这里自动跟过去">clear</button>
       <button class="sw-item" id="mm-exit-close"
-              title="退出 claude 并关闭它的终端 tab(有后台作业时不关)">⏏ session exit</button>
+              title="退出 claude 并关闭它的终端 tab(有后台作业时不关)">exit</button>
     </div>
     <!-- Grouped by WHAT each row acts on, not by "feels related": how it reads ·
          dictation · the session itself (its place in the tree, the way in and out of it,
@@ -3078,8 +3147,22 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
         <span class="sketch-hint" id="sketch-hint">画完「完成」→ 作为图片附件</span>
         <button id="sketch-cancel" class="btn" title="丢弃">✕</button>
       </div>
+      <!-- What will actually be uploaded, and the choice of how big. Shown here rather
+           than discovered afterwards: the size is the whole difference between 98 image
+           tokens and 2650, and it is a decision nobody can make without the numbers. -->
+      <div id="sketch-sizes" class="sketch-sizes" style="display:none">
+        <span class="sk-size-label">上传尺寸</span>
+        <span id="sketch-size-opts" class="sk-size-opts"></span>
+        <span id="sketch-size-out" class="sk-size-out"></span>
+      </div>
       <div id="sketch-wrap" class="sketch-wrap">
         <canvas id="sketch-canvas"></canvas>
+        <!-- What the chosen size actually looks like. The master canvas keeps its full
+             resolution — downsampling it in place would be irreversible, and the next
+             stroke (or a bigger size) would be drawn on what is left — so the preview is
+             a SEPARATE layer, produced by the same code that exports. It covers the
+             master while it is up and goes away the moment you draw. -->
+        <canvas id="sketch-preview" class="sketch-preview" style="display:none"></canvas>
       </div>
       <!-- Two rows, fixed: what you draw WITH on top, what you draw with it underneath.
            One wrapping strip came out as four lines on a phone ("这里不能两行吗?") because
@@ -3486,10 +3569,11 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
       <div id="load-earlier"><button id="load-earlier-btn" class="btn">Load earlier rounds</button></div>
       <div id="transcript"></div>
       <div id="queued-region"></div>
-      <div id="autoload">
-        <button id="autoload-fresh" class="al-btn" title="Refresh now (fetch latest)">↻ fresh</button>
-        <button id="autoload-toggle" class="al-btn" title="Pause / resume auto-refresh">⏸ pause</button>
-      </div>
+      <!-- `↻ fresh` and `⏸ pause` used to live here, at the bottom of the transcript.
+           Both are gone: ⤓ in the corner already means "take me to the latest", and
+           taking you there without fetching it first was the only reason a separate
+           refresh existed. Pausing stays as internal state (idle and the activity
+           timeout still stop the loop) — it just has no button of its own. -->
     </div>
     <div id="tail-box" style="display:none">
       <button id="tail-refresh" title="refresh">↻</button>
@@ -3545,9 +3629,18 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
            Order is tail ☰ ↑ ⤓ and the separator is gone — both asked for directly. -->
       <button id="jump-asks" title="列出你的提问,点一条跳过去(键盘 u / U 上下逐条跳)">☰</button>
       <button id="jump-links" title="这个 session 里你点过的链接(最近 8 个,带次数)">🔗</button>
+      <!-- ⇆ used to sit in the top-right header. It is one of the most-pressed buttons
+           here and the corner group is where a thumb already is, so it moved down next
+           to the others — "这样我更容易点到它. 它是高频button". -->
+      <button id="switch-btn" style="display:none" title="切换到其它 tab">⇆</button>
       <button id="jump-prev-ask" title="跳到上一条你的提问(键盘 u;U 往下一条)">↑</button>
       <button id="jump-bottom" title="Jump to latest">⤓</button>
     </div>
+    <!-- ⤓ now fetches before it scrolls, and a fetch is not instant — so it says so,
+         in the middle of the page where you are already looking. Without it the only
+         feedback was the content changing, which is no feedback at all when nothing
+         new has arrived. -->
+    <div id="center-spin" class="center-spin" style="display:none"><span class="cs-ring"></span></div>
     <div id="asks-menu" class="asks-menu" style="display:none"></div>
     <!-- Same box as the ☰ list, deliberately: it is the same gesture in the same corner,
          and a second popup style would read as a second kind of thing. -->
@@ -5450,7 +5543,7 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     }
     const n = bmMap.size;
     if (mmStar) {
-      mmStar.textContent = n ? "★" + n : "★";
+      mmStar.textContent = n ? "★" + n : "★";   // the row's own label says what these are
       // Never disabled. A disabled button and a broken button look identical, so with
       // nothing saved this opens anyway and the window says where the ☆ lives.
       mmStar.title = n ? "跳回收藏的请求(" + n + " 条)" : "查看收藏(还没有)";
@@ -5899,6 +5992,32 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     watchModal.classList.add("show");
   }
   document.getElementById("mm-watch").addEventListener("click", (e) => { e.stopPropagation(); watchOpen(); });
+  // The rename dialog wants the session's row (its iTerm id, its two current names), and
+  // the poll does not keep one — so it is fetched on the click. One request, only when
+  // you actually press it, instead of carrying a copy of /api/sessions around for a
+  // button that is pressed once a week.
+  document.getElementById("mm-rename").addEventListener("click", async (e) => {
+    e.stopPropagation();
+    modeMenu.style.display = "none";
+    const sid = attachedSid;
+    if (!sid) { alert("当前没有 attach 的 session。"); return; }
+    let s = null;
+    try {
+      const r = await authedFetch("/api/sessions?brief=1", { timeoutMs: 20000 });
+      if (r.ok) {
+        const j = await r.json();
+        s = (j.sessions || []).find(x => x.claude_session_id === sid) || null;
+      }
+    } catch {}
+    if (!s) {
+      // Fall back to what the tab bar knows: the session name can still be changed
+      // without the terminal, and saying "can't" here would be wrong.
+      const m = tabMeta.get(sid) || {};
+      s = { claude_session_id: sid, iterm_session_id: "", tab_name: m.tabName || "",
+            user_name: m.sessName || "", summary_title: "" };
+    }
+    openRenameDialog(s, !!s.iterm_session_id);
+  });
   // Renew / change the window. Also arms it if it was expired — that is what you came
   // to the button for, and making you press two things to resume would be silly.
   for (const b of document.querySelectorAll("#watch-modal .wt-h")) {
@@ -5944,6 +6063,50 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   document.getElementById("watch-fontdn").addEventListener("click", (e) => { e.stopPropagation(); watchStepFs(-1); });
   document.getElementById("watch-fontup").addEventListener("click", (e) => { e.stopPropagation(); watchStepFs(1); });
   watchApplyFs();
+
+  // /clear, and the part of it that is not typing: claude-code does not clear a
+  // session, it STARTS one — same pid, same tab, NEW session id — and everything here
+  // is keyed by that id. Left alone, the page would sit on a transcript that has
+  // stopped growing and then ask whether to re-attach to a session the user had just
+  // deliberately reset. So the server sends it, waits for claude's own pid record to
+  // name a different id, rebinds, and hands the new id back; the page walks over to it
+  // without asking ("应该自动给切换处理").
+  const mmClear = document.getElementById("mm-clear");
+  if (mmClear) mmClear.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    const sid = attachedSid;
+    if (!sid) { alert("当前没有 attach 的 session。"); return; }
+    if (!confirm("清空这个 session 的上下文?\n\n等同于输入 /clear。claude 会开一个新的 "
+                 + "session id,这个页面会自动切过去;旧的对话记录还在,只是不再继续。")) return;
+    modeMenu.style.display = "none";
+    mmClear.disabled = true;
+    spinOn();
+    try {
+      const r = await authedFetch("/api/clear-session", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ claude_session_id: sid }),
+        timeoutMs: 30000,
+      });
+      if (!r.ok) { exitNote("⚠ clear 失败:" + (await r.text()).slice(0, 160), 9000); return; }
+      const j = await r.json().catch(() => ({}));
+      if (j.changed && j.sid && j.sid !== sid) {
+        // Move the open web tab over rather than opening a second one: it is the same
+        // conversation's tab, continuing under a new id.
+        const ot = openTabs.find(t => t.sid === sid);
+        const label = (ot && ot.name) || attachedName || "";
+        closeTab(sid);
+        enterTranscript(j.sid, label);
+        exitNote("🧹 已清空,已切到新的 session " + shortSid(j.sid) + "…", 4000);
+      } else {
+        exitNote("ℹ " + (j.detail || "claude 没有换 session id"), 6000);
+      }
+    } catch (err) {
+      exitNote("⚠ clear 失败:" + err, 9000);
+    } finally {
+      spinOff();
+      mmClear.disabled = false;
+    }
+  });
 
   const mmExitClose = document.getElementById("mm-exit-close");
   if (mmExitClose) mmExitClose.addEventListener("click", async (e) => {
@@ -6389,19 +6552,76 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   const choiceBannerBtn = document.getElementById("choice-banner-btn");
   const screenBtn = document.getElementById("screen-btn");
   // Quick tab switcher (in transcript view): dropdown of live claude tabs.
-  const switchBtn = document.getElementById("switch-btn");
+  const switchBtn = document.getElementById("switch-btn");          // bottom-right group
+  const switchBtnTop = document.getElementById("switch-btn-top");   // header
+  const switchBtns = [switchBtn, switchBtnTop].filter(Boolean);
+  // Which one was pressed — the menu aligns to IT. A menu that drops from the header
+  // when you pressed the corner button (or hangs off the bottom when you pressed the
+  // header one) reads as a different control answering.
+  let _switchFrom = null;
   const switchMenu = document.getElementById("switch-menu");
   function hideSwitchMenu() { switchMenu.style.display = "none"; }
-  async function openSwitchMenu() {
-    await loadSessionTree();
+  // Aligned to the button that opened it: the header's drops DOWN from it, the corner
+  // group's opens UP from it. Measured at the moment of opening rather than written as
+  // a constant — a fixed `bottom: 92px` was the first attempt and it sat ON the corner
+  // buttons, because the composer's height is not a constant (it grows with the text,
+  // and wraps to a second row).
+  function placeSwitchMenu() {
+    const from = _switchFrom || switchBtn;
+    const anchor = (from === switchBtnTop)
+      ? from.getBoundingClientRect()
+      : (document.getElementById("float-controls") || from).getBoundingClientRect();
+    if (from === switchBtnTop) {
+      switchMenu.style.bottom = "auto";
+      switchMenu.style.top = Math.round(anchor.bottom + 6) + "px";
+    } else {
+      switchMenu.style.top = "auto";
+      switchMenu.style.bottom = Math.max(8, Math.round(window.innerHeight - anchor.top + 8)) + "px";
+    }
+  }
+  // The list the ⇆ menu is drawn from, kept between openings. /api/tabs is an
+  // enumeration of every terminal tab — hundreds of milliseconds through the bridge —
+  // and switching tabs is something you do in bursts, where that wait is the whole
+  // experience. So the two buttons differ in exactly one way: the CORNER one draws the
+  // cache (instant), the HEADER one fetches ("如果需要更新, 我就点右上角"). Nothing is
+  // silently stale: a cached list says how old it is and where to refresh it.
+  let _tabsCache = null;      // { at, tabs, bridgeErr }
+  async function openSwitchMenu(opts) {
+    opts = opts || {};
     if (switchMenu.style.display !== "none") { hideSwitchMenu(); return; }
-    switchMenu.innerHTML = "<div class='sw-empty'>loading…</div>";
+    const cached = opts.cached && _tabsCache && _tabsCache.tabs.length ? _tabsCache : null;
+    // The tree (who is a child of whom) is a SECOND request, and it used to be awaited
+    // before anything was drawn — so caching the tab list alone still left the menu
+    // waiting on the network, which is what "还是不是瞬间展示啊" was. On the cached path
+    // nothing is awaited: the tree already in memory draws the indentation, and a fresh
+    // one is fetched behind the menu, repainting only if it actually changed.
+    if (cached) {
+      const before = JSON.stringify(sessionTree || {});
+      loadSessionTree().then(() => {
+        if (JSON.stringify(sessionTree || {}) !== before
+            && switchMenu.style.display !== "none" && _switchFrom === switchBtn) {
+          hideSwitchMenu(); openSwitchMenu({ cached: true });     // redraw, same source
+        }
+      }).catch(() => {});
+    } else {
+      await loadSessionTree();
+    }
+    switchMenu.innerHTML = cached ? "" : "<div class='sw-empty'>loading…</div>";
     switchMenu.style.display = "";
-    let tabs = [], bridgeErr = "";
-    try {
-      const r = await authedFetch("/api/tabs");
-      if (r.ok) { const j = await r.json(); tabs = j.tabs || []; bridgeErr = j.bridge_error || ""; }
-    } catch {}
+    placeSwitchMenu();
+    let tabs = [], bridgeErr = "", fromCache = false;
+    if (cached) {
+      tabs = cached.tabs; bridgeErr = cached.bridgeErr; fromCache = true;
+    } else {
+      try {
+        const r = await authedFetch("/api/tabs");
+        if (r.ok) {
+          const j = await r.json();
+          tabs = j.tabs || []; bridgeErr = j.bridge_error || "";
+          _tabsCache = { at: Date.now(), tabs, bridgeErr };
+        }
+      } catch {}
+    }
     if (!tabs.length) {
       // `没有运行中的 ${agentLc()} tab` was a lie whenever the bridge was the problem.
       switchMenu.innerHTML = "<div class='sw-empty'>" + (bridgeErr
@@ -6416,6 +6636,16 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     for (const t of tabs) if (t.sid) (perSid[t.sid] = perSid[t.sid] || [])
       .push({ window_index: t.window_index, tab_index: t.tab_index });
     switchMenu.innerHTML = "";
+    if (fromCache) {
+      // Said plainly, because a list that is quietly out of date is worse than a slow
+      // one: a tab closed since the last fetch would just fail to open.
+      const age = Math.max(0, Math.round((Date.now() - _tabsCache.at) / 1000));
+      const n = document.createElement("div");
+      n.className = "sw-empty sw-cached";
+      n.textContent = "· 缓存(" + (age < 60 ? age + "s" : Math.round(age / 60) + "min")
+                    + "前)· 顶部 ⇆ 取最新 ·";
+      switchMenu.appendChild(n);
+    }
     for (const { item: t, guides } of treePlan(tabs.filter(x => x.sid), x => x.sid)) {
       const cur = t.sid === attachedSid;
       const b = document.createElement("button");
@@ -6437,9 +6667,18 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
       switchMenu.appendChild(b);
     }
   }
-  switchBtn.addEventListener("click", (e) => { e.stopPropagation(); openSwitchMenu(); });
+  for (const b of switchBtns) {
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      _switchFrom = b;
+      // The corner one is the fast one: it draws what is already known. The header one
+      // is the refresh — press it and the corner list is current again.
+      openSwitchMenu({ cached: b === switchBtn });
+    });
+  }
   document.addEventListener("click", (e) => {
-    if (switchMenu.style.display !== "none" && !switchMenu.contains(e.target) && e.target !== switchBtn) hideSwitchMenu();
+    if (switchMenu.style.display !== "none" && !switchMenu.contains(e.target)
+        && !switchBtns.includes(e.target)) hideSwitchMenu();
   });
   const screenModal = document.getElementById("screen-modal");
   const screenBody = document.getElementById("screen-body");
@@ -6474,7 +6713,21 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   let claudeIdle = false;
   // The previous answer to "is it idle", per session — the edge busy→idle is what starts
   // a watch window (see pokeLive). null = this session has not answered yet.
-  let _prevIdle = null, _prevIdleSid = "";
+  let _prevIdle = null, _prevIdleSid = "", _prevIdleAt = 0;
+  // Did we actually WATCH the turn end? The busy→idle edge opens a 30s window that
+  // keeps reading the terminal, because the end of a turn is not the end of what
+  // appears on screen. But the edge is only meaningful if the two observations are
+  // close together. Leave a session mid-answer, come back an hour later, and the first
+  // poll sees idle with `busy` still in memory — the same edge, for a turn that ended
+  // long ago, so the live block woke up and polled for 30s before concluding that
+  // nothing had changed. Reported as exactly that.
+  //
+  // Idle polling backs off to 60s, so the gap between two observations of a REAL edge
+  // is at most that; anything longer means nobody was looking.
+  const IDLE_EDGE_FRESH_MS = 90000;
+  function idleEdgeIsFresh(prevAt, now) {
+    return !!prevAt && (now - prevAt) <= IDLE_EDGE_FRESH_MS;
+  }
   // ---------- quick-switch tabs (client-side, MRU, memory-capped) ----------
   const MAX_TABS = 5;                    // at most N kept sessions (bounds memory)
   const OPEN_TABS_KEY = "cc_web_open_tabs";
@@ -6772,7 +7025,8 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     // call enterTranscript(), so on this page it simply means "jump straight into one
     // of the running tabs" instead of hunting for its card. attachedSid is empty here,
     // so nothing gets marked as the current tab.
-    switchBtn.style.display = ""; hideSwitchMenu();
+    for (const b of switchBtns) b.style.display = "";
+    hideSwitchMenu();
     startTabNamePoll();
     newBtn.style.display = "";
     refreshBtn.style.display = "none";   // reload lives in the picker ⚙ dropdown now
@@ -6807,7 +7061,7 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     modeGroup.style.display = "";
     document.getElementById("picker-cfg-group").style.display = "none";
     screenBtn.style.display = "";
-    switchBtn.style.display = "";
+    for (const b of switchBtns) b.style.display = "";
     stopTabNamePoll();
     newBtn.style.display = "none";
     refreshBtn.style.display = "none";
@@ -9609,7 +9863,8 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   // link to the neighbour, in both directions.
   async function readOnlyChrome(sid) {
     backBtn.style.display = ""; closeTabBtn.style.display = "none";
-    screenBtn.style.display = "none"; switchBtn.style.display = "none";
+    screenBtn.style.display = "none";
+    for (const b of switchBtns) b.style.display = "none";
     newBtn.style.display = "none"; remoteBtn.style.display = "none";
     sendBtn.style.display = "none";
     const mic = document.getElementById("mic-btn"); if (mic) mic.style.display = "none";
@@ -9830,6 +10085,7 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   // not only when you happen to switch. openTabs entries are kept in sync (and
   // persisted) so the bar renders correctly even before the first fetch.
   const tabMeta = new Map();   // sid -> { tabName, sessName, wi, ti }
+  let _cwdJustArrived = false;
   function updateTabMeta(items) {
     let touched = false;
     for (const it of (items || [])) {
@@ -9851,6 +10107,7 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
         cwd: (it.cwd != null && it.cwd !== "") ? it.cwd : (prev.cwd || ""),
       };
       tabMeta.set(sid, next);
+      if (sid === attachedSid && next.cwd && !prev.cwd) _cwdJustArrived = true;
       const ot = openTabs.find(t => t.sid === sid);   // mirror into the open-tab entry
       if (ot) {
         if (ot.tabName !== next.tabName)  { ot.tabName = next.tabName; touched = true; }
@@ -9862,6 +10119,10 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     }
     if (touched) { saveOpenTabs(); renderTabBar(); }
     if (tabMeta.has(attachedSid)) setMeta();   // keep the desktop meta label current
+    // The working dir arrives with the tab list, which is usually AFTER the transcript
+    // has been rendered — so the arrows that were waiting for it get their destination
+    // now rather than staying inert until something re-renders the message.
+    if (_cwdJustArrived) { _cwdJustArrived = false; try { fixRelBadges(); } catch {} }
     return touched;
   }
   function seedFromMeta(sid) {   // prefill a freshly-opened tab from the store
@@ -10203,6 +10464,24 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   // attached, so no sid) — and getting this wrong is not harmless in either direction:
   // `exit` typed into claude's TUI is a PROMPT (claude answers it), and `/exit` in a
   // plain shell is command-not-found.
+  // A short-lived banner for something that happened after you stopped looking. Used by
+  // the exit path: you are already somewhere else by the time the terminal answers, so a
+  // modal alert() would be an interruption about a decision you already made.
+  function exitNote(msg, ms) {
+    warnEl.classList.add("show", "info");
+    warnEl.innerHTML = "";
+    const t = document.createElement("span"); t.textContent = msg;
+    warnEl.appendChild(t);
+    clearTimeout(exitNote._t);
+    exitNote._t = setTimeout(() => warnEl.classList.remove("show", "info"), ms || 6000);
+  }
+  // Returns as soon as you have CONFIRMED, not when the terminal has finished. Exiting
+  // claude means /exit, a teardown, a background-job check and only then closing the
+  // tab — seconds in which the page used to sit there disabled, on a session you had
+  // already decided to leave ("马上把 cc web 的当前 tab 给退出, 然后后台 exiting 就行了").
+  // So the web tab goes immediately and the terminal catches up; anything that goes
+  // wrong, or a tab the server refuses to close, arrives as a banner rather than a
+  // modal, because by then you are somewhere else.
   async function exitAndCloseTab(sid, itermId, opts) {
     opts = opts || {};
     if (!sid && !itermId) return false;
@@ -10215,20 +10494,31 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
           + `这个 tab 里没有 claude,所以不发 /exit;只在没有后台作业时才关。`;
       if (!confirm(q)) return false;
     }
-    let r;
-    try {
-      r = await authedFetch("/api/close-tab", {
-        method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ claude_session_id: sid || "",
-                               iterm_session_id: itermId || "",
-                               send_exit: isClaude }),
-        timeoutMs: 30000,
-      });
-    } catch (e) { alert("Close failed: " + e); return false; }
-    if (!r.ok) { alert("Close failed: " + await r.text()); return false; }
-    const j = await r.json().catch(() => ({}));
-    // The server refuses to close a tab with work still running behind it, and says why.
-    if (j && j.tab_closed === false && j.detail) alert(j.detail);
+    const label = opts.label || (sid ? shortSid(sid) + "…" : "tab");
+    // Not awaited: this is the whole point. The request still runs to completion — the
+    // page is not going anywhere — and reports through the banner.
+    (async () => {
+      let r;
+      try {
+        r = await authedFetch("/api/close-tab", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ claude_session_id: sid || "",
+                                 iterm_session_id: itermId || "",
+                                 send_exit: isClaude }),
+          timeoutMs: 60000,
+        });
+      } catch (e) { exitNote("⚠ 退出 " + label + " 失败:" + e, 9000); return; }
+      if (!r.ok) {
+        exitNote("⚠ 退出 " + label + " 失败:" + (await r.text()).slice(0, 160), 9000);
+        return;
+      }
+      const j = await r.json().catch(() => ({}));
+      // The server refuses to close a tab with work still running behind it, and says
+      // why. That is information, not an error — and not worth a modal either.
+      if (j && j.tab_closed === false && j.detail) exitNote("ℹ " + j.detail, 9000);
+      else exitNote("✓ 已退出 " + label, 3500);
+      renderTabBar();
+    })();
     return true;
   }
 
@@ -10929,6 +11219,30 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   // means inside a `code` span, the one place the linkifier above deliberately does not
   // touch and the one place long URLs are usually written. In prose the text is the
   // link and a second arrow would be noise.
+  // An arrow that knows WHICH file but not yet WHERE: it carries the relative path and
+  // waits. Not a link until it has somewhere to go — a half-built href would open a
+  // 404 and look like the feature is broken rather than still resolving.
+  function mkPendingPathBadge(rel) {
+    const a = document.createElement("a");
+    a.className = "path-sup";
+    a.dataset.rel = rel;
+    a.textContent = "↗";
+    a.title = "等这个 session 的工作目录就绪后可打开:" + rel;
+    return a;
+  }
+  // Called whenever the cwd might have become known (the tab list is what carries it).
+  function fixRelBadges() {
+    const cwd = _sessionCwd();
+    if (!cwd) return;
+    for (const a of document.querySelectorAll("a.path-sup[data-rel]")) {
+      const abs = absPathFor(a.dataset.rel);
+      if (!abs) continue;
+      a.href = fsFileUrl(abs);
+      a.target = "_blank"; a.rel = "noopener noreferrer";
+      a.title = "直接打开:" + abs;
+      delete a.dataset.rel;
+    }
+  }
   function mkPathBadge(href, title) {
     const a = document.createElement("a");
     a.className = "path-sup";
@@ -11001,11 +11315,16 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
           // claimed those characters.
           if (hits.some(h => start >= h.start && start < h.end)) continue;
           // `dbg/aug2_sheet.png` and `./out.md` only mean something joined to the
-          // session's working directory. Unknown cwd → no arrow (see absPathFor).
+          // session's working directory. When that is not known YET — a deep link
+          // (#s=…) renders the transcript before the tab list has answered — the arrow
+          // is created PENDING rather than skipped: skipping it was permanent, because
+          // nothing re-renders a message that is already on screen, so a relative path
+          // in an old message never got its arrow at all. fixRelBadges() fills these in
+          // the moment a cwd arrives.
           const abs = absPathFor(p);
-          if (!abs) continue;
           hits.push({ start, end: start + m[2].length,
-                      badge: () => mkPathBadge(fsFileUrl(abs), "直接打开:" + abs) });
+                      badge: () => (abs ? mkPathBadge(fsFileUrl(abs), "直接打开:" + abs)
+                                        : mkPendingPathBadge(p)) });
         }
       }
       if (!hits.length) continue;
@@ -12532,17 +12851,8 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   //   ↻ fresh  → one-shot "get latest" now, regardless of paused/idle state
   //   ⏸/▶      → pause / resume the auto-refresh loop (also aborts an in-flight fresh)
   let _freshCtrl = null, _freshPaused = false, _freshGen = 0;
-  document.getElementById("autoload-fresh").addEventListener("click", (e) => {
-    e.stopPropagation(); forceCheckNow();
-  });
-  document.getElementById("autoload-toggle").addEventListener("click", (e) => {
-    e.stopPropagation();
-    if (isPaused) { setPaused(false); return; }
-    // Pausing while a fresh is in flight → cancel it (so it can't hang on "↻ …"
-    // waiting out the timeout); mark it a user-abort so it restores quietly.
-    if (_freshCtrl) { _freshPaused = true; try { _freshCtrl.abort(new DOMException("paused", "AbortError")); } catch (err) {} }
-    setPaused(true, "manual");
-  });
+  // The two buttons are gone; the machinery they drove is not. forceCheckNow() is now
+  // reached from ⤓ (and the `r` key), and pause/resume happens on its own.
   // Force a one-shot "get the latest" fetch now (delta — stays low-traffic). The
   // server re-reads the jsonl tail every call (and its `resync` flag replaces once
   // if our since_idx is from an old window numbering). Maintain the button state so
@@ -12552,6 +12862,21 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   //   pause pressed mid-flight → aborted → ↻ fresh (quiet; user chose to stop)
   // AbortController lets pause cancel a stuck fetch instead of waiting out the
   // timeout; _freshGen guards the revert timers against a newer click.
+  // Shown while a refresh is in flight, so pressing ⤓ visibly does something even when
+  // nothing new comes back. Counted, not a boolean: two refreshes can overlap, and the
+  // first one finishing must not take the spinner away from the second.
+  let _spinN = 0;
+  function spinOn() {
+    _spinN++;
+    const el = document.getElementById("center-spin");
+    if (el) el.style.display = "";
+  }
+  function spinOff() {
+    _spinN = Math.max(0, _spinN - 1);
+    if (_spinN) return;
+    const el = document.getElementById("center-spin");
+    if (el) el.style.display = "none";
+  }
   async function forceCheckNow() {
     if (!attachedSid) return;
     isPaused = false; polling = false;
@@ -12564,7 +12889,9 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     const killer = setTimeout(() => { try { ctrl.abort(new DOMException("timeout", "AbortError")); } catch (e) {} }, 10000);
     if (fb) { fb.disabled = true; fb.textContent = "↻ …"; fb.classList.remove("fresh-err"); }
     let ok = false;
+    spinOn();
     try { ok = await pollOnce(ctrl.signal); } catch (e) { ok = false; }
+    finally { spinOff(); }
     clearTimeout(killer);
     if (_freshCtrl === ctrl) _freshCtrl = null;
     updateAutoload();
@@ -12803,13 +13130,12 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   });
 
   function updateAutoload() {
+    // The pill is gone; this stays as the one place that knows the loop's state, for
+    // whatever still reads those classes (and so removing the UI did not mean rewriting
+    // every caller of it).
+    if (!autoloadEl) return;
     autoloadEl.classList.toggle("show", !!attachedSid);
     autoloadEl.classList.toggle("paused", isPaused);
-    // State is carried by the toggle button itself — no separate status label.
-    const tgl = document.getElementById("autoload-toggle");
-    if (tgl) tgl.textContent = isPaused
-      ? (pauseReason === "timeout" ? "▶ resume (timed out)" : "▶ resume")
-      : "⏸ pause";
   }
   function setPaused(p, reason) {
     isPaused = p;
@@ -12875,9 +13201,10 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
       // auto-compact starts, claude re-draws — and none of that is in the jsonl either.
       // Per session and edge-triggered: `null` until this session has answered once, so
       // merely OPENING an idle session is not mistaken for a turn that just ended.
-      if (_prevIdleSid !== sid) { _prevIdleSid = sid; _prevIdle = null; }
-      if (_prevIdle === false && claudeIdle) pokeLive();
+      if (_prevIdleSid !== sid) { _prevIdleSid = sid; _prevIdle = null; _prevIdleAt = 0; }
+      if (_prevIdle === false && claudeIdle && idleEdgeIsFresh(_prevIdleAt, Date.now())) pokeLive();
       _prevIdle = claudeIdle;
+      _prevIdleAt = Date.now();
       setStatus("ok"); setReady(m.claude_idle); updateAutoload();
       memoSync(m.memo_ver);   // mtime moved (or another session) → refetch the memo text
       checkSync(m.check_ver);  // ...same for the self-check report
@@ -13156,7 +13483,16 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   // Pin the heartbeat (status line) just ABOVE #autoload (the ↻ fresh / ⏸ pause
   // row), so the order bottom-to-top is: fresh/pause buttons → status line →
   // queued → message flow. The buttons stay at the very bottom.
-  function hbShow() { const el = ensureHb(); if (el.nextSibling !== autoloadEl) tvEl.insertBefore(el, autoloadEl); }
+  // Pinned at the END of the transcript view — it used to be "insert before #autoload",
+  // and when that pill was removed autoloadEl became null: `el.nextSibling !== null` is
+  // FALSE for an element that is not in the document yet, so the guard decided the block
+  // was already in place and it was never inserted at all. The live view simply stopped
+  // appearing. Stated as the position it actually wants: last child, and only moved when
+  // it is not.
+  function hbShow() {
+    const el = ensureHb();
+    if (el.parentNode !== tvEl || el.nextSibling) tvEl.appendChild(el);
+  }
   function hbHide() { if (hbEl && hbEl.parentNode) hbEl.parentNode.removeChild(hbEl); }
   function _hbReset() { hbSid = attachedSid; hbVer = ""; hbFrame = []; hbBuf = []; hbSimple = [];
     hbLastChange = 0; hbAwayAt = 0;   // another session's tail: neither stamp means anything here
@@ -15071,17 +15407,85 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   // a drawing is an upload like any other: the sketch pad hands the same shape here and
   // therefore gets the same chip, the same preview and the same `@<path>` on send. A
   // second copy of this would be a second place for "attached but never sent" to hide.
+  // Uploads go through XHR, not fetch, for ONE reason: fetch cannot report how far a
+  // request body has got. (Streaming request bodies would, and are not available on
+  // iOS Safari — which is where the uploads come from.) Everything else about it is the
+  // same call: same URL, same header, same JSON, same traffic accounting.
+  function uploadWithProgress(bodyStr, opts) {
+    opts = opts || {};
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/upload");
+      xhr.setRequestHeader("content-type", "application/json");
+      xhr.setRequestHeader("Authorization", "Bearer " + authToken);
+      xhr.timeout = opts.timeoutMs || DEFAULT_TIMEOUT_MS;
+      if (opts.onProgress) {
+        xhr.upload.addEventListener("progress", (e) => {
+          if (e.lengthComputable) opts.onProgress(e.loaded, e.total);
+        });
+        // The last byte going out is not the end: the server still has to decode and
+        // write it, and on a big file that pause is long enough to look like a hang.
+        xhr.upload.addEventListener("load", () => opts.onProgress(-1, -1));
+      }
+      xhr.onload = () => {
+        try {
+          traffic.in_bytes += new Blob([bodyStr]).size;
+          traffic.out_bytes += (xhr.responseText || "").length;
+          renderTraffic();
+        } catch {}
+        if (xhr.status === 401) {
+          authToken = ""; localStorage.removeItem(TOKEN_KEY); showLogin(false);
+        }
+        resolve({ ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status,
+                  text: async () => xhr.responseText || "",
+                  json: async () => JSON.parse(xhr.responseText || "{}") });
+      };
+      xhr.onerror = () => reject(new Error("network error"));
+      xhr.onabort = () => { const e = new Error("aborted"); e.name = "AbortError"; reject(e); };
+      xhr.ontimeout = () => { const e = new Error("timeout"); e.name = "AbortError"; reject(e); };
+      xhr.send(bodyStr);
+    });
+  }
+  const _mb = (n) => (n / 1048576).toFixed(1);
   async function postUploads(payload, previews) {
     let resp;
+    // An upload needs a timeout proportional to what is being uploaded. The default is
+    // 12s — right for an API call, and the reason a 3.5MB photo from a phone failed
+    // with "AbortError: Fetch is aborted": our own timer, not the server and not the
+    // network.
+    //
+    // The budget is "how long would this take at 1 Mbps", plus 15s for the handshake
+    // and the server writing the file. 1 Mbps is a deliberately pessimistic phone
+    // uplink — anything healthier finishes well inside it — and what is being timed is
+    // the BASE64, which is 4/3 of the file. Capped at five minutes: past that the
+    // answer is a smaller size, not more waiting.
+    const ASSUMED_BYTES_PER_SEC = 125000;             // 1 Mbps
+    const b64Bytes = (payload.files || []).reduce((n, f) => n + (f.b64 || "").length, 0);
+    const budgetMs = Math.min(300000,
+                              15000 + Math.round(b64Bytes / ASSUMED_BYTES_PER_SEC * 1000));
+    const bodyStr = JSON.stringify(payload);
     try {
-      resp = await authedFetch("/api/upload", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload),
+      resp = await uploadWithProgress(bodyStr, {
+        timeoutMs: budgetMs,
+        // Percent AND megabytes: a percentage alone does not say whether "stuck at 70%"
+        // means 200KB left or 20MB.
+        onProgress: (sent, total) => {
+          if (sent < 0) { showLoading("上传完,服务器处理中…"); return; }
+          const pct = total ? Math.round(sent * 100 / total) : 0;
+          showLoading("上传中 " + pct + "%  (" + _mb(sent) + " / " + _mb(total) + " MB)");
+        },
       });
     } catch (e) {
       hideLoading();
-      alert("Upload failed: " + e);
+      // "Fetch is aborted" says nothing about what happened or what to do next. Name
+      // the size and the budget: that is what tells "too slow right now" apart from
+      // "this file is never going to make it".
+      const mb = (b64Bytes * 3 / 4 / 1048576).toFixed(1);
+      const timedOut = e && (e.name === "AbortError" || /abort/i.test(String(e)));
+      alert(timedOut
+        ? "上传超时:" + mb + "MB 在 " + Math.round(budgetMs / 1000) + "s 内没传完。\n"
+          + "网络慢的话,在编辑页那一行选个小一点的尺寸再试。"
+        : "Upload failed: " + e);
       return false;
     }
     hideLoading();
@@ -15294,8 +15698,11 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     _skCtx.lineCap = "round"; _skCtx.lineJoin = "round";
     _skCtx.drawImage(keep, 0, 0);
     _skCropRect = null;
+    _skDirty = true;             // a crop is an edit: "the original file" is not it
+    if (_skMaxSide === "raw") _skMaxSide = _skRecommended || 0;
     _skFrozen = true;            // the canvas is now sized to the crop, not to the box
     document.getElementById("sketch-wrap").classList.add("photo");   // …so letterbox it
+    skSizesRefresh();            // a crop is a different picture: measure it again
     return true;
   }
   function skStroke(to) {
@@ -15310,8 +15717,10 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   sketchCanvas.addEventListener("pointerdown", (e) => {
     if (!_skCtx) return;
     e.preventDefault();
+    skHidePreview();                        // you are drawing on the master now
     skPush();
     _skDrawing = true;
+    if (_skTool !== "crop") _skDirty = true;
     _skLast = _skStart = skPos(e);
     if (_skTool === "crop") {
       // _skBase was taken when 剪切 was entered and holds the picture WITHOUT the dim
@@ -15344,6 +15753,11 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     sketchCanvas.addEventListener(ev, () => {
       _skDrawing = false;
       if (_skTool !== "crop") _skBase = null;   // a crop keeps its clean copy until ✓ / ✕
+      // The first stroke changes what the options MEAN: 原始文件 would now throw the
+      // stroke away. Take the choice off it and redraw the row so the button says so,
+      // instead of letting 上传 quietly send the unedited file.
+      if (_skDirty && _skMaxSide === "raw") _skMaxSide = _skRecommended || 0;
+      if (_skDirty && _skPhoto) skRenderSizes();
     });
   }
 
@@ -15356,13 +15770,20 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     im.onload = () => {
       sketchModal.classList.add("show");
       skSetTool("pen");
+      skHidePreview();
       _skStack = []; _skCropRect = null;
-      _skPhoto = { name: file.name || "image.png", type: file.type || "image/png" };
+      // The FILE is kept, not just its name: "原始文件" sends those bytes untouched.
+      // Everything else here goes through a canvas, and a canvas is a re-encode — the
+      // 1600px cap below, PNG instead of JPEG, EXIF gone. Usually that is what you
+      // want; when it is not, nothing else will do.
+      _skPhoto = { name: file.name || "image.png", type: file.type || "image/png",
+                   file, bytes: file.size || 0 };
       // Capped on the way IN as well: a 12-megapixel phone photo makes every undo
       // snapshot 48MB, and the pad would be editing pixels nobody will ever see.
       const k = Math.min(1, 1600 / Math.max(im.width, im.height));
       const w = Math.max(1, Math.round(im.width * k)), h = Math.max(1, Math.round(im.height * k));
       _skFrozen = false;
+      _skDirty = false;
       sketchCanvas.width = w; sketchCanvas.height = h;
       _skCtx = sketchCanvas.getContext("2d", { willReadFrequently: true });
       _skCtx.fillStyle = "#fff"; _skCtx.fillRect(0, 0, w, h);
@@ -15372,6 +15793,7 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
       document.getElementById("sketch-wrap").classList.add("photo");
       document.getElementById("sketch-title").textContent = "编辑图片";
       skCropHint();
+      skSizesRefresh();                    // measure THIS picture, not a rule of thumb
       URL.revokeObjectURL(url);
     };
     im.onerror = () => { URL.revokeObjectURL(url); alert("这张图片打不开"); };
@@ -15380,18 +15802,28 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   function openSketch() {
     sketchModal.classList.add("show");
     skSetTool("pen");
+    skHidePreview();          // or the last picture's preview is still lying on top
     _skStack = []; _skCropRect = null; _skPhoto = null; _skFrozen = false;
+    _skMaxSide = 320; _skRecommended = 320;    // a blank pad: the measured default
     document.getElementById("sketch-wrap").classList.remove("photo");
     document.getElementById("sketch-title").textContent = "手绘";
     skCropHint();
-    // After display:flex, so the wrap has a size to measure.
-    requestAnimationFrame(() => {
-      sketchCanvas.width = 0; sketchCanvas.height = 0;   // force a fresh, blank fit
-      skFit();
-    });
+    // Sized straight away, not only on the next frame: requestAnimationFrame is
+    // THROTTLED (or stopped) in a window that is not in front, so a pad opened in a
+    // backgrounded tab kept the canvas's default 300x150 and drew a quarter-size,
+    // offset stroke when you came back to it. getBoundingClientRect forces the layout
+    // we need, so there is nothing to wait for; the rAF stays as a second pass for the
+    // case where the modal's own transition has not settled yet.
+    sketchCanvas.width = 0; sketchCanvas.height = 0;     // force a fresh, blank fit
+    skFit();
+    skRenderSizes();            // a drawing keeps its measured 320; the row still shows it
+    requestAnimationFrame(() => { skFit(); skRenderSizes(); });
   }
   function closeSketch() {
     sketchModal.classList.remove("show");
+    skHidePreview();          // the preview is a VIEW of a picture that is now gone:
+                              // left up, it was still there the next time the pad
+                              // opened, over a blank canvas — "有遗留的上一次的图"
     _skDrawing = false;
     _skStack = [];
     _skBase = null;
@@ -15420,55 +15852,202 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
     }
     return x1 < 0 ? null : { x0, y0, x1, y1 };
   }
+  // ---------- how big the thing you are about to send actually is ----------
+  // The cap used to be a constant per kind (320 for a drawing, 1024 for a photo). The
+  // right number is a property of the PICTURE: a page of small text needs pixels that a
+  // photo of three boxes does not, and the difference is paid in image tokens
+  // (~w*h/750) on every message. So the options are offered with their real numbers,
+  // and one of them is RECOMMENDED by measurement rather than by rule of thumb.
+  const SK_SIZES = [320, 512, 768, 1024];
+  const SK_REC_MAX = 1024;                  // never recommend more, whatever the measure
+  let _skMaxSide = 320;                     // the chosen cap; 0 = the canvas as it is;
+                                            // "raw" = the picked file, bytes untouched
+  let _skDirty = false;                     // anything drawn or cropped since it loaded
+  let _skRecommended = 320;
+  const skTokens = (w, h) => Math.round(w * h / 750);
+  // What the export WOULD be at a given cap — the same arithmetic sketchDone() uses.
+  function skOutSize(cap) {
+    const full = { x0: 0, y0: 0, x1: sketchCanvas.width - 1, y1: sketchCanvas.height - 1 };
+    const box = _skPhoto ? full : (skInkBox() || full);
+    const iw = box.x1 - box.x0 + 1, ih = box.y1 - box.y0 + 1;
+    const m = _skPhoto ? 0 : Math.round(Math.max(iw, ih) * 0.05);
+    const fw = iw + m * 2, fh = ih + m * 2;
+    const k = Math.min(1, (cap || Math.max(fw, fh)) / Math.max(fw, fh));
+    return { w: Math.max(1, Math.round(fw * k)), h: Math.max(1, Math.round(fh * k)) };
+  }
+  // The recommendation, measured on THIS picture: shrink it to a candidate, blow it back
+  // up, and see how much did not survive the round trip. The smallest candidate that
+  // stays under the threshold costs the least without losing anything you would notice.
+  function skRecommend() {
+    const W = sketchCanvas.width, H = sketchCanvas.height, long = Math.max(W, H);
+    if (!W || !H) return SK_SIZES[0];
+    if (long <= SK_SIZES[0]) return long;
+    const REF = 256;                        // compare every candidate at one size
+    const rw = Math.max(1, Math.round(W * REF / long)), rh = Math.max(1, Math.round(H * REF / long));
+    const mk = (w, h) => {
+      const c = document.createElement("canvas"); c.width = w; c.height = h;
+      const x = c.getContext("2d", { willReadFrequently: true });
+      x.imageSmoothingEnabled = true; x.imageSmoothingQuality = "high";
+      return [c, x];
+    };
+    let ref;
+    try {
+      const [, rx] = (() => { const t = mk(rw, rh); t[1].drawImage(sketchCanvas, 0, 0, rw, rh); return t; })();
+      ref = rx.getImageData(0, 0, rw, rh).data;
+    } catch { return Math.min(long, SK_REC_MAX); }
+    const loss = (cap) => {
+      const k = Math.min(1, cap / long);
+      const [sc, sx] = mk(Math.max(1, Math.round(W * k)), Math.max(1, Math.round(H * k)));
+      sx.drawImage(sketchCanvas, 0, 0, sc.width, sc.height);
+      const [, bx] = (() => { const t = mk(rw, rh); t[1].drawImage(sc, 0, 0, rw, rh); return t; })();
+      const d = bx.getImageData(0, 0, rw, rh).data;
+      let sum = 0;
+      for (let i = 0; i < d.length; i += 4)
+        sum += Math.abs(d[i] - ref[i]) + Math.abs(d[i+1] - ref[i+1]) + Math.abs(d[i+2] - ref[i+2]);
+      return sum / (d.length / 4) / 3;      // mean absolute error per channel, 0..255
+    };
+    // ~1% average error: below that the round trip is invisible at a glance, which is
+    // the standard a screenshot of small text has to meet.
+    const OK = 2.0;
+    for (const c of SK_SIZES) {
+      if (c >= long) break;
+      try { if (loss(c) <= OK) return c; } catch { return Math.min(long, SK_REC_MAX); }
+    }
+    return Math.min(long, SK_REC_MAX);
+  }
+  // The bitmap that WOULD be uploaded, at the given cap. Used by the preview and by
+  // 上传 itself — one pipeline, so what you are looking at is what is sent and not a
+  // separate approximation of it.
+  function skExportCanvas(cap) {
+    const full = { x0: 0, y0: 0, x1: sketchCanvas.width - 1, y1: sketchCanvas.height - 1 };
+    const box = _skPhoto ? full : skInkBox();
+    if (!box) return null;                              // a blank pad
+    const iw = box.x1 - box.x0 + 1, ih = box.y1 - box.y0 + 1;
+    const m = _skPhoto ? 0 : Math.round(Math.max(iw, ih) * 0.05);
+    const fw = iw + m * 2, fh = ih + m * 2;
+    const k = Math.min(1, (cap || Math.max(fw, fh)) / Math.max(fw, fh));
+    const out = document.createElement("canvas");
+    out.width = Math.max(1, Math.round(fw * k));
+    out.height = Math.max(1, Math.round(fh * k));
+    const ox = out.getContext("2d");
+    ox.fillStyle = "#fff"; ox.fillRect(0, 0, out.width, out.height);
+    ox.imageSmoothingEnabled = true; ox.imageSmoothingQuality = "high";
+    ox.drawImage(sketchCanvas, box.x0, box.y0, iw, ih,
+                 Math.round(m * k), Math.round(m * k),
+                 Math.round(iw * k), Math.round(ih * k));
+    return out;
+  }
+  // Show it where the picture is. The master stays underneath at full resolution: this
+  // is a view of the export, not a destructive resize — pick a bigger size and the
+  // detail is still there, because it was never thrown away.
+  function skShowPreview() {
+    const pv = document.getElementById("sketch-preview");
+    const out = _skMaxSide ? skExportCanvas(_skMaxSide) : null;
+    if (!out) { skHidePreview(); return; }
+    pv.width = out.width; pv.height = out.height;
+    const px = pv.getContext("2d");
+    px.imageSmoothingEnabled = true; px.imageSmoothingQuality = "high";
+    px.drawImage(out, 0, 0);
+    // Occupy exactly the space the master does, so switching sizes changes the pixels
+    // and nothing else on screen.
+    const r = sketchCanvas.getBoundingClientRect();
+    const w = sketchCanvas.parentElement.getBoundingClientRect();
+    pv.style.display = "";
+    pv.style.left = Math.round(r.left - w.left) + "px";
+    pv.style.top = Math.round(r.top - w.top) + "px";
+    pv.style.width = Math.round(r.width) + "px";
+    pv.style.height = Math.round(r.height) + "px";
+  }
+  function skHidePreview() { document.getElementById("sketch-preview").style.display = "none"; }
+  function skRenderSizes() {
+    const row = document.getElementById("sketch-sizes");
+    if (!_skCtx || !sketchCanvas.width) { row.style.display = "none"; return; }
+    row.style.display = "";
+    const long = Math.max(sketchCanvas.width, sketchCanvas.height);
+    const opts = SK_SIZES.filter(c => c < long);
+    const kb = (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + "MB" : Math.round(n / 1024) + "KB";
+    if (_skRecommended && _skRecommended < long && !opts.includes(_skRecommended)) opts.push(_skRecommended);
+    opts.sort((a, b) => a - b);
+    opts.push(0);                           // 0 = 原图, whatever the canvas already is
+    if (_skPhoto && _skPhoto.file) opts.push("raw");
+    const box = document.getElementById("sketch-size-opts");
+    box.textContent = "";
+    for (const c of opts) {
+      const b = document.createElement("button");
+      if (c === "raw") {
+        // Not a size: the file itself, as it was picked. Disabled once you have drawn
+        // or cropped — sending the original then would silently throw the edit away,
+        // and a button that quietly undoes your work is worse than one you cannot press.
+        // 15MB is the server's cap for an image. Said here rather than discovered as a
+        // 413 after the upload: the point of this option is a big file.
+        const RAW_MAX = 15 * 1024 * 1024;
+        const tooBig = _skPhoto.bytes > RAW_MAX;
+        b.textContent = "原始文件";
+        b.disabled = !!_skDirty || tooBig;
+        b.title = _skDirty
+          ? "已经画过/裁过了 —— 发原始文件会丢掉这些修改"
+          : tooBig
+            ? "这个文件 " + kb(_skPhoto.bytes) + ",超过 15MB 上限 —— 选个尺寸吧"
+            : "原封不动发这个文件(" + kb(_skPhoto.bytes) + ",不缩放、不重编码、保留 EXIF)";
+      } else {
+        b.textContent = c ? String(c) : "原图";
+      }
+      if (c && c !== "raw" && c === _skRecommended) {
+        const r = document.createElement("span"); r.className = "sk-rec"; r.textContent = "★";
+        b.appendChild(r);
+        b.title = "按这张图的细节实测出的最小无损档";
+      }
+      b.classList.toggle("on", c === _skMaxSide);
+      b.addEventListener("click", () => { _skMaxSide = c; skRenderSizes(); skShowPreview(); });
+      box.appendChild(b);
+    }
+    if (_skMaxSide === "raw" && _skPhoto) {
+      document.getElementById("sketch-size-out").textContent =
+        "\u2192 \u539f\u59cb\u6587\u4ef6 " + kb(_skPhoto.bytes) + " \u00b7 \u4e0d\u7f29\u653e\u4e0d\u91cd\u7f16\u7801";
+      return;
+    }
+    const o = skOutSize(_skMaxSide);
+    document.getElementById("sketch-size-out").textContent =
+      "\u2192 " + o.w + "\u00d7" + o.h + " \u00b7 \u7ea6 " + skTokens(o.w, o.h) + " tokens";
+  }
+  function skSizesRefresh() {               // after anything that changes the picture
+    _skRecommended = skRecommend();
+    _skMaxSide = _skRecommended;
+    skRenderSizes();
+    skShowPreview();                        // open on the size that will be sent
+  }
   async function sketchDone() {
     if (!_skCtx) { closeSketch(); return; }
-    // "Did anyone draw?" is a question about pixels. The first version asked whether the
-    // base64 was short, and a blank 720x240 PNG is 1.8KB — it compresses well, it is not
-    // small — so every abandoned pad attached a white page for claude to describe.
-    // An EDITED PHOTO is exported whole: its white is part of the picture (a screenshot
-    // of a dialog is mostly white), and "trim to the ink" would eat the margins of the
-    // very thing being annotated. Cropping a photo is what ⧉ is for, and it already
-    // happened. A blank page still means "changed my mind" — but only for a drawing.
-    const box = _skPhoto ? { x0: 0, y0: 0, x1: sketchCanvas.width - 1, y1: sketchCanvas.height - 1 }
-                         : skInkBox();
-    if (!box) { closeSketch(); return; }
-    // And what gets sent is the DRAWING, not the pad it was drawn on. A phone's pad is
-    // tall; a sketch in the middle of it arrived as a small figure adrift in white, which
-    // is both harder to read and more tokens of nothing. Cropped to the ink with a 5%
-    // margin — one margin on all four sides, from the longer side, so a wide sketch and a
-    // tall one get the same visual breathing room rather than a squashed one.
-    const iw = box.x1 - box.x0 + 1, ih = box.y1 - box.y0 + 1;
-    const m = _skPhoto ? 0 : Math.round(Math.max(iw, ih) * 0.05);   // a photo needs no mat
-    const fw = iw + m * 2, fh = ih + m * 2;
-    // …and downsampled. A phone pad at devicePixelRatio 3 produced a 1119x1956 PNG of a
-    // line drawing: 2 megapixels, ~2650 image tokens, to carry strokes that read fine at a
-    // fraction of it. The cap was measured, not guessed, on the densest thing anyone
-    // sketches — a page of handwritten Chinese ("你调节分辨率 试试 看多少足以 用这个图"):
+    // 原始文件: the bytes that were picked, with their own name and type. Not a canvas
+    // export — the canvas has already capped the picture at 1600px, turned a JPEG into
+    // a PNG and dropped the EXIF by the time it is on screen. For "look at this photo
+    // properly" none of that is acceptable, and no size option can undo it.
+    if (_skMaxSide === "raw" && _skPhoto && _skPhoto.file) {
+      const f = _skPhoto.file;
+      closeSketch();
+      showLoading("Uploading " + f.name + "…");
+      const dataUrl = await fileToDataUrl(f);
+      const i = dataUrl.indexOf(",");
+      await postUploads({ files: [{ name: f.name || "image", content_type: f.type || "",
+                                    b64: i >= 0 ? dataUrl.slice(i + 1) : dataUrl }],
+                          allow_any: !(f.type || "").startsWith("image/") },
+                        [{ name: f.name || "image", dataUrl }]);
+      return;
+    }
+    // The export is skExportCanvas() — the same call the preview makes, so what you were
+    // looking at is byte-for-byte what leaves. It had its own copy of this arithmetic
+    // for a while; two copies of "what gets sent" is how a preview starts lying.
     //
-    //   1000px → 629x1000, ~840 tokens, indistinguishable from the original
-    //    640px → 403x640,  ~344 tokens, strokes intact, characters clear
-    //    400px → 252x400,  ~134 tokens, readable but thinning
-    //    320px → 201x320,   ~86 tokens, shape survives, fine detail gone   ← chosen
+    // What that function does, and why: a DRAWING is cropped to its ink with a 5% margin
+    // (a sketch in the middle of a phone-tall pad arrived as a small figure adrift in
+    // white, which is both harder to read and more tokens of nothing); an edited PHOTO
+    // is exported whole, because its white is part of the picture — a screenshot of a
+    // dialog is mostly white, and "trim to the ink" would eat the margins of the very
+    // thing being annotated. Cropping a photo is what ⧉ is for.
     //
-    // 320 after looking at all four ("320 都够"): a sketch is a shape, an arrow, a
-    // layout — the things that survive at this size — and 86 tokens buys the picture
-    // where 2650 bought the same picture. Raise this one constant if a drawing ever
-    // comes back unreadable; everything else about the pad stays as it is.
-    //
-    // A sketch already smaller than the cap is left alone rather than blown up.
-    // 320 for a drawing; a photo or a screenshot carries detail and small text, so it
-    // keeps more. Still capped — an 8MP phone photo is 11k image tokens of mostly
-    // nothing, and 1024 is the long side at which a screenshot's text stays readable.
-    const SK_MAX_SIDE = _skPhoto ? 1024 : 320;
-    const k = Math.min(1, SK_MAX_SIDE / Math.max(fw, fh));
-    const out = document.createElement("canvas");
-    out.width = Math.max(1, Math.round(fw * k)); out.height = Math.max(1, Math.round(fh * k));
-    const octx = out.getContext("2d");
-    octx.fillStyle = "#fff"; octx.fillRect(0, 0, out.width, out.height);
-    octx.imageSmoothingEnabled = true; octx.imageSmoothingQuality = "high";
-    octx.drawImage(sketchCanvas, box.x0, box.y0, iw, ih,
-                   Math.round(m * k), Math.round(m * k),
-                   Math.round(iw * k), Math.round(ih * k));
+    // A null means a blank pad: someone opened it and changed their mind.
+    const out = skExportCanvas(_skMaxSide);
+    if (!out) { closeSketch(); return; }
     const dataUrl = out.toDataURL("image/png");
     const i = dataUrl.indexOf(",");
     const b64 = i >= 0 ? dataUrl.slice(i + 1) : dataUrl;
@@ -15747,9 +16326,11 @@ body.pure #newdlg-cwds button.selected { background: #000; color: #fff; border-c
   });
   async function jumpBottom() {
     shouldAutoscroll = true;
-    // When idle, auto-refresh is slow/paused so the tail may be stale — pull the
-    // latest first, THEN scroll. When busy the tail is already fresh; just jump.
-    if (claudeIdle) { try { await forceCheckNow(); } catch {} }
+    // ALWAYS fetch first, not just when idle. ⤓ is now the only refresh button there
+    // is ("右下角的 down button 就能fresh"), and "jump to the latest" that skips the
+    // fetch when the app believes it is already up to date is exactly the case where
+    // you press it because you suspect it is not.
+    try { await forceCheckNow(); } catch {}
     mainEl.scrollTop = mainEl.scrollHeight;
   }
   document.getElementById("jump-bottom").addEventListener("click", (e) => {

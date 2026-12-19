@@ -80,6 +80,8 @@ def main():
     pieces = [extract(src, r'\n  (const URL_HOSTPATH = .*?const URL_RE = [^\n]*\n)', "the URL pattern"),
               extract(src, r'\n  (const PATH_SEG = .*?\n  function absPathFor\(p\) \{.*?\n  \}\n)',
                       "the path pattern and absPathFor"),
+              extract(src, r'\n  (function mkPendingPathBadge\(rel\) \{.*?\n  function fixRelBadges\(\) \{.*?\n  \})\n',
+                      "the pending badge and its fixer"),
               extract(src, r'\n  (const PRE_LIST_MAX = .*?\n  function preIsPathList\(pre\) \{.*?\n  \})\n',
                       "the fenced-block rule"),
               extract(src, r'\n  (function mkPathBadge\(href, title\) \{.*?\n  \})\n', "mkPathBadge"),
@@ -154,6 +156,10 @@ def main():
         """ + urlpass + """
           };
           window.__t_mark = markPathLinks;
+          // Lifted functions are DECLARATIONS inside one execute/sync call, so they are
+          // local to it — anything a later step needs has to be hung on window, which is
+          // why every other helper here is too.
+          window.fixRelBadges = fixRelBadges;
           window.__t_refs = linkifyRefs;
           window.__t_tpl = (v) => { ISSUE_TPL = v; };
           window.__t_render = (html) => {
@@ -212,7 +218,31 @@ def main():
         # href is a guess at the server's own cwd is a 404 with a nice arrow on it.
         drv.js("window._sessionCwd = () => ''; return 1;")
         r = render("<p>图在 <code>dbg/aug2_sheet.png</code>。</p>")
-        check("no cwd yet → no arrow at all", not r["sups"], str(r["sups"]))
+        # Not "no arrow": that decision was permanent. A deep link (#s=…) renders the
+        # transcript before the tab list answers, and nothing re-renders a message that
+        # is already on screen — so a relative path in an older message never got its
+        # arrow, which is what "相对路径的角标又没了" was. The arrow waits instead.
+        check("no cwd yet → the arrow is there but has nowhere to go yet",
+              r["sups"] == [None], str(r["sups"]))
+        pend = drv.js("""
+          const d = document.createElement('div');
+          d.innerHTML = '<p>图在 <code>dbg/aug2_sheet.png</code>。</p>';
+          document.body.appendChild(d);
+          __t_urls(d); __t_refs(d); __t_mark(d);
+          const a = d.querySelector('a.path-sup');
+          const before = { pending: !!(a && a.dataset.rel), href: a ? a.getAttribute('href') : null };
+          window._sessionCwd = () => '/Users/me/work/proj';
+          fixRelBadges();
+          const after = { pending: !!(a && a.dataset.rel), href: a ? a.getAttribute('href') : null };
+          d.remove();
+          return { before, after };
+        """)
+        check("...the arrow is there, marked pending, with no href to 404 on",
+              pend["before"]["pending"] is True and not pend["before"]["href"], str(pend["before"]))
+        check("...and the moment a cwd arrives it points at cwd + the path",
+              pend["after"]["pending"] is False
+              and "%2FUsers%2Fme%2Fwork%2Fproj%2Fdbg%2Faug2_sheet.png" in (pend["after"]["href"] or ""),
+              str(pend["after"]))
         r = render("<p>see /tmp/a/b.md</p>")
         check("...while a rooted path never needed one", len(r["sups"]) == 1, str(r["sups"]))
         drv.js("window._sessionCwd = () => '/Users/me/work/proj'; return 1;")

@@ -115,9 +115,16 @@ def main():
     # idle session does not start one.
     poll = src[src.index("claudeIdle = m.claude_idle"):][:900]
     check("going busy → idle starts a watch window too",
-          "if (_prevIdle === false && claudeIdle) pokeLive();" in poll)
+          "if (_prevIdle === false && claudeIdle && idleEdgeIsFresh(" in poll)
     check("...keyed per session, and unknown until it has answered once",
           "_prevIdleSid !== sid" in poll and "let _prevIdle = null" in src)
+    # …and only when the two observations were close together. An edge is two polls;
+    # leave a session mid-answer and come back an hour later and the first poll sees
+    # idle with `busy` still in memory — the same edge, for a turn that ended long ago,
+    # which had the live block polling the terminal for 30s to find nothing. See
+    # tests/test_live_idle_edge.py for the rule itself.
+    check("...and only when we were actually watching when it ended",
+          "_prevIdleAt = Date.now();" in poll and "function idleEdgeIsFresh(" in src)
 
     sends = [m for m in re.findall(r"pokeLive\(\)", src)]
     check("every path that sends something pokes it, plus the idle edge",

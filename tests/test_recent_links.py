@@ -110,11 +110,11 @@ def main():
                 time.sleep(0.25)
         drv = Driver(wd, width=1100, height=900)
         drv.go(base + "/?token=" + TOKEN)
-        drv.wait("return document.getElementById('jump-links') ? 1 : 0", tries=80)
+        drv.wait("document.getElementById('jump-links') ? 1 : 0", tries=80)
         # Entered the way a person enters: tap a session in the picker. #s= in the URL is
         # not enough and attachedSid cannot be poked from here (it is a `let` inside the
         # page's IIFE), so this is the only honest way to get a session id into the page.
-        drv.wait("return document.querySelectorAll('#picker-list .brief-row').length", tries=80)
+        drv.wait("document.querySelectorAll('#picker-list .brief-row').length", tries=80)
         # Read-only (#r=<sid>) rather than attaching: it opens the SAME page with the
         # same transcript renderer and needs no terminal to bind to, and a link clicked
         # while reading a session is still that session's link — which is exactly why the

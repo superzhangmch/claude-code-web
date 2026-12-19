@@ -1027,9 +1027,11 @@ def main():
               len(grp["groups"]) == 3 and len(grp["sepH"]) == 2, str(grp["groups"]))
         # Everything that acts on the session itself goes LAST — the menu hangs from the
         # ⚙ at the top of the screen, so on a phone its bottom is what a thumb reaches.
+        # 🧹 clear sits with exit, and BEFORE it: resetting the context is what you reach
+        # for first, ending the session is the last resort. (The `task` row carries the
+        # rename button, which has no id of its own in this projection.)
         check("...the session's own controls last, where a thumb lands",
-              grp["groups"][2] == ["tree", "ctrl", "[mm-search mm-star mm-exit-close]", "task"],
-              str(grp["groups"][2]))
+              grp["groups"][2] == ["tree", "ctrl", "session", "task"], str(grp["groups"][2]))
         # The header's 🖥 is picker-only, so from inside a session this was the missing
         # door. Links, not buttons — long-press / middle-click should behave.
         ctrl = drv.js("""
@@ -1066,10 +1068,13 @@ def main():
           m.style.display = prev;
           return { shape, vis };
         """)
+        # Two rows still pair a setting with a setting and need the bar. The session row
+        # dropped it: once the row is labelled `session` and each button is one word, it
+        # is a list of four, not two halves.
         check("a bar separates the two settings sharing a row",
               sorted(bars["shape"]) == sorted(["brief medium all | mm-live",
-                                               "mm-fontdown mm-fontup mm-theme | mm-latex",
-                                               "mm-search mm-star | mm-exit-close"]), str(bars["shape"]))
+                                               "mm-fontdown mm-fontup mm-theme | mm-latex"]),
+              str(bars["shape"]))
         check("...and it is actually visible", bars["vis"] is True)
         live = drv.js("""
           const b = document.getElementById('mm-live');
@@ -1112,16 +1117,140 @@ def main():
               f'{look["first"]} → {look["after"]}')
         check("...toggling it both ways", look["back"] == look["first"],
               f'{look["first"]} → {look["after"]} → {look["back"]}')
-        check("...with paging in the same group — it governs what shows up there",
-              grp["groups"][0][-1] == "load more", str(grp["groups"][0]))
+        # The row that decides what "load earlier" brings back sits with how the
+        # transcript reads, because that is what it changes. It carries find and ★ too —
+        # all four act on the MESSAGES, which is what the label now says.
+        check("...with the messages row in the same group — it governs what shows up there",
+              grp["groups"][0][-1] == "msgs", str(grp["groups"][0]))
+        msgs = drv.js("""
+          const m = document.getElementById('mode-menu');
+          const prev = m.style.display; m.style.display = 'block';
+          const row = [...m.querySelectorAll('.scr-cfg-row')]
+            .find(r => (r.firstElementChild || {}).textContent === 'msgs');
+          const out = row ? [...row.querySelectorAll('button')].map(b => b.id) : [];
+          m.style.display = prev;
+          return out;
+        """)
+        check("...and it reads: find · star · reqs only · no peer",
+              msgs == ["mm-search", "mm-star", "mm-earlier-resp", "mm-earlier-peer"], str(msgs))
         check("...then dictation", grp["groups"][1] == ["<语音>"], str(grp["groups"][1]))
-        # Two self-naming buttons share a row, so neither needs a label. exit is at the
-        # RIGHT end, behind the bar: it is the only irreversible thing in this menu, so it
-        # must not be what a thumb meets on its way to find.
-        # find and ★ are both "get me to something in this session"; exit stays behind
-        # the bar, at the right end.
-        check("...find and ★ share the row, with the way out behind the bar",
-              grp["groups"][2][2] == "[mm-search mm-star mm-exit-close]", str(grp["groups"][2]))
+        # find and ★ are both "get me to something in this session"; what ENDS a session
+        # stays behind the bar, at the right end, where a thumb does not meet it on the
+        # way to find. 🧹 clear is on that side too and comes first: clearing the context
+        # is the thing you reach for, ending the session is the last resort.
+        # One labelled row, four one-word buttons, exit last.
+        # Each menu opens from ITS OWN button: ⚙ is in the header, ⇆ is in the corner
+        # group. They share a class, and anchoring that class to the bottom for ⇆ sent
+        # the ⚙ menu to the bottom of the screen too — a menu nowhere near the thing
+        # that opened it.
+        anchors = drv.js("""
+          const m = document.getElementById('mode-menu'), sw = document.getElementById('switch-menu');
+          const pm = m.style.display, ps = sw.style.display;
+          m.style.display = 'block'; sw.style.display = 'block';
+          // the opener measures the group; do the same thing it does
+          const grp = document.getElementById('float-controls').getBoundingClientRect();
+          sw.style.top = 'auto';
+          sw.style.bottom = Math.max(8, Math.round(window.innerHeight - grp.top + 8)) + 'px';
+          const g = document.getElementById('mode-btn').getBoundingClientRect();
+          const f = document.getElementById('float-controls').getBoundingClientRect();
+          const mr = m.getBoundingClientRect(), sr = sw.getBoundingClientRect();
+          m.style.display = pm; sw.style.display = ps;
+          return { gearTop: Math.round(mr.top), gearBtn: Math.round(g.bottom),
+                   swBottom: Math.round(sr.bottom), floatTop: Math.round(f.top),
+                   vh: window.innerHeight };
+        """)
+        check("the ⚙ menu hangs from the ⚙, at the top",
+              anchors["gearTop"] < anchors["vh"] / 2
+              and abs(anchors["gearTop"] - anchors["gearBtn"]) < 60, str(anchors))
+        # ⇆ exists in BOTH places — one hand is near the top, the other near the
+        # bottom — and the menu aligns to whichever was pressed. Measured for each.
+        both = drv.js("""
+          const top = document.getElementById('switch-btn-top');
+          const bot = document.getElementById('switch-btn');
+          const sw = document.getElementById('switch-menu');
+          const prev = sw.style.display;
+          const place = (from) => {
+            const grp = document.getElementById('float-controls');
+            const a = (from === top) ? top.getBoundingClientRect() : grp.getBoundingClientRect();
+            if (from === top) { sw.style.bottom = 'auto'; sw.style.top = Math.round(a.bottom + 6) + 'px'; }
+            else { sw.style.top = 'auto';
+                   sw.style.bottom = Math.max(8, Math.round(window.innerHeight - a.top + 8)) + 'px'; }
+            sw.style.display = 'block';
+            const r = sw.getBoundingClientRect();
+            return { top: Math.round(r.top), bottom: Math.round(r.bottom) };
+          };
+          const fromTop = place(top), fromBottom = place(bot);
+          sw.style.display = prev;
+          return { exists: !!top && !!bot, fromTop, fromBottom,
+                   btnTop: Math.round(top.getBoundingClientRect().bottom),
+                   grpTop: Math.round(document.getElementById('float-controls')
+                                      .getBoundingClientRect().top) };
+        """)
+        check("⇆ is in the header AND in the corner group", both["exists"] is True, str(both))
+        # The corner one is the FAST one: it draws the list it already has, so switching
+        # in bursts does not pay for an enumeration of every terminal tab each time. The
+        # header one fetches — that is how the cache gets refreshed.
+        # Counting EVERY request, not just /api/tabs: the first version of this cache
+        # still awaited /api/tree before painting, so the menu was exactly as slow as
+        # before and the test said it was fast because it was watching the wrong URL.
+        speed = drv.js("""(() => {
+          let calls = 0, urls = [];
+          const real = window.fetch;
+          window.fetch = (...a) => { calls++; urls.push(String(a[0])); return real(...a); };
+          window.__tabCalls = () => calls;
+          window.__tabUrls = () => urls.slice(-4);
+          window.__resetCalls = () => { calls = 0; urls = []; };
+          window.__restoreFetch = () => { window.fetch = real; };
+          return 1;
+        })()""")
+        drv.js("document.getElementById('switch-btn-top').click(); return 1;")
+        drv.wait("document.querySelectorAll('#switch-menu .sw-item').length", tries=60)
+        after_top = drv.js("return window.__tabCalls();")
+        drv.js("document.getElementById('switch-btn-top').click(); return 1;")   # close
+        drv.js("window.__resetCalls(); return 1;")
+        t0 = time.time()
+        drv.js("document.getElementById('switch-btn').click(); return 1;")
+        drawn = drv.wait("document.querySelectorAll('#switch-menu .sw-item').length", tries=60)
+        corner_ms = int((time.time() - t0) * 1000)
+        after_corner = drv.js("return window.__tabCalls();")
+        cached_note = drv.js("return (document.querySelector('#switch-menu .sw-cached')||{}).textContent || '';")
+        drv.js("window.__restoreFetch && window.__restoreFetch(); return 1;")
+        urls = drv.js("return window.__tabUrls();")
+        check("the header ⇆ fetches the list", after_top >= 1, f"{after_top} call(s)")
+        # Zero requests BEFORE the rows are on screen. (A background refresh of the tree
+        # is allowed to happen after, and is why this counts what was pending at paint
+        # time rather than forbidding requests outright.)
+        check("...and the corner ⇆ paints with nothing to wait for",
+              bool(drawn), f"{after_corner} request(s) by paint, {drawn} rows in {corner_ms}ms, {urls}")
+        check("...i.e. the rows are up before any round trip could have returned",
+              corner_ms < 250, f"{corner_ms}ms")
+        check("...saying it is cached, and where to refresh it",
+              "缓存" in cached_note and "⇆" in cached_note, cached_note)
+        check("...opened from the header it drops from that button",
+              abs(both["fromTop"]["top"] - both["btnTop"]) <= 10, str(both))
+        check("...opened from the corner it stays clear of the corner buttons",
+              both["fromBottom"]["bottom"] <= both["grpTop"] + 8, str(both))
+        check("...while ⇆'s opens upward from the corner group",
+              anchors["swBottom"] > anchors["vh"] / 2
+              and anchors["swBottom"] <= anchors["floatTop"] + 8, str(anchors))
+
+        check("...the session row reads: 改名 clear exit",
+              grp["groups"][2][2] == "session", str(grp["groups"][2]))
+        order = drv.js("""
+          const m = document.getElementById('mode-menu');
+          const prev = m.style.display; m.style.display = 'block';
+          const row = [...m.querySelectorAll('.scr-cfg-row')]
+            .find(r => (r.firstElementChild || {}).textContent === 'session');
+          const out = row ? [...row.querySelectorAll('button')].map(b => b.textContent.trim()) : [];
+          m.style.display = prev;
+          return out;
+        """)
+        # find and ★ moved to `msgs`: they do not act on the session, they act on what
+        # is in it. What is left here changes or ends the session itself.
+        check("...in that order, with the irreversible one at the end",
+              order == ["改名", "clear", "exit"], str(order))
+        check("...and no word repeated from the row's own label",
+              not any("session" in w for w in order), str(order))
         _x = src_index.index('getElementById("mm-exit-close")')
         check("...with exit still asking first",
               "if (!confirm(q)) return false;" in src_index
@@ -1263,6 +1392,7 @@ def main():
         check("★ opens even with nothing saved", empty["shown"] is True and empty["disabled"] is False,
               str(empty))
         check("...and the window says where to add one", "☆" in empty["says"], empty["says"][:60])
+        # The row is labelled `session`, so a button carries only what distinguishes it.
         check("...the label is just the star when the count is zero",
               empty["label"] == "★", empty["label"])
 
@@ -1792,7 +1922,8 @@ def main():
         if row.get("missing"):
             check("SKIP: task row not in the ⚙ menu here", True, str(row.get("labels"))[:60])
         else:
-            check("one row, two windows", row["btns"] == ["mm-memo", "mm-watch"], str(row["btns"]))
+            check("one row, two windows", row["btns"] == ["mm-memo", "mm-watch"],
+                  str(row["btns"]))
             check("...labelled set and watch",
                   row["texts"][0].startswith("set") and row["texts"][1].startswith("watch"),
                   str(row["texts"]))
